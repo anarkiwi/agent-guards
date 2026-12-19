@@ -82,7 +82,10 @@ Both formatters are installed from apt in the image, and CI installs the same
 packages so the two agree. A formatter missing from `PATH` is itself a denial —
 per directive, install it rather than skip the check. Unparseable commands,
 non-`Bash` calls, paths outside a repo, and unknown suffixes fall through to
-*allow*.
+*allow*. A commit whose directory comes from a shell expansion (`$VAR`, `$(...)`
+or backticks in a `cd` or `git -C` target) cannot be checked, so it is denied
+with a request for a literal path; an absolute literal `cd` after the expansion
+makes the directory known again. `durable_comments.py` shares this rule.
 
 ## durable_comments.py
 
@@ -142,7 +145,8 @@ must be under `/scratch`, and never inside the session repo -- so another repo
 nested in the session repo gets no worktrees. A session started outside any
 repo is unconstrained. The deny names each offending command, its target and
 where it belongs, `<repo>/.claude/worktrees/<branch>`, which must be gitignored
--- this repo ignores `/.claude/worktrees/`.
+-- this repo ignores `/.claude/worktrees/`. A worktree whose repo or path comes
+from a shell expansion is denied, since where it lands cannot be checked.
 
 ## docker_mount_guard.py
 
@@ -234,7 +238,9 @@ goes to stdout, which Claude Code shows to the session as context.
 
 Shared parsing rather than a guard of its own: every guard imports it.
 `commands()` walks the command through `cd` and `&&` chains, yielding each
-simple command with the cwd it runs in, and `skip_git_options()` finds a git
+simple command with the cwd it runs in (with `strict=True`, `None` after a `cd`
+to a target `follow()` cannot know: one holding `$` or a backtick, or relative to
+an unknown directory), and `skip_git_options()` finds a git
 subcommand past `-C` and the other global options. On top of those it walks the `Bash` command through `cd`, `git -C` and `&&` chains, works
 out which files each `git commit` in it would record — index content, or
 worktree content under `-a`/`--all` and a trailing pathspec — and returns them
@@ -244,8 +250,8 @@ whole body of a guard over committed content), `bash_command()` and
 and `parse_patch(text)` returns a `PatchFile(action, path, fragments)` per file
 of an `apply_patch` text (`add`/`update`/`delete`; `path` is the `Move to`
 destination when present; `fragments` is the new file for `add` and each hunk's
-new side for `update`), or `[]` when the patch is malformed. The image `COPY`s it to
-`/usr/local/bin/commits.py`, beside the guards and keeping its module name: that
+new side for `update`), or `[]` when the patch is malformed. The image installs it at
+`/usr/local/lib/agent-guards/commits.py`, beside the guards and keeping its module name: that
 directory is the script directory, so it is on `sys.path` when a guard runs.
 
 ## Testing

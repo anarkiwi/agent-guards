@@ -325,3 +325,33 @@ def test_parse_patch_update_without_hunk_header():
 )
 def test_parse_patch_malformed_is_empty(patch):
     assert not commits.parse_patch(patch)
+
+
+@pytest.mark.parametrize(
+    "path, base, expected",
+    [
+        ("sub", "/r", "/r/sub"),
+        ("/abs/x/..", None, "/abs"),
+        ("rel", None, None),
+        ("$(cat f)", "/r", None),
+        ("$DIR/x", "/r", None),
+        ("`pwd`", "/r", None),
+    ],
+)
+def test_follow(path, base, expected):
+    assert commits.follow(base, path) == expected
+
+
+def test_strict_commands_lose_the_cwd_after_an_expansion(tmp_path):
+    event = bash('cd "$(cat f)" && ls && cd sub && pwd && cd /abs && git status', tmp_path)
+    assert list(commits.commands(event, strict=True)) == [
+        (None, ["ls"]),
+        (None, ["pwd"]),
+        ("/abs", ["git", "status"]),
+    ]
+    assert all(cwd is not None for cwd, _ in commits.commands(event))
+
+
+def test_committed_reports_a_commit_in_an_unknown_directory(tmp_path):
+    event = bash('git -C "$REPO" commit -m t', tmp_path)
+    assert list(commits.committed(event)) == [(None, "git -C $REPO commit -m t")]

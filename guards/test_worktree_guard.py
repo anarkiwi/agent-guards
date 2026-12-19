@@ -198,3 +198,21 @@ def test_codex_workspace_root_beats_call_cwd(session, tmp_path, monkeypatch, cap
     detail = reason(run(payload, monkeypatch, capsys))
     assert f"inside the session's repo ({session})" in detail
     assert f"place it under {other}/.claude/worktrees/<branch>" in detail
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'cd "$(cat f)" && git worktree add .claude/worktrees/a',
+        'git -C "$R" worktree add .claude/worktrees/a',
+        'git worktree add "$WT"',
+    ],
+)
+def test_expanded_location_denied(session, command, monkeypatch, capsys):
+    detail = reason(run(bash(command, session), monkeypatch, capsys))
+    assert "nowhere it can be checked" in detail
+
+
+def test_absolute_cd_after_an_expansion_is_checked(session, monkeypatch, capsys):
+    command = f'cd "$X" && cd {session} && git worktree add .claude/worktrees/a'
+    assert run(bash(command, session), monkeypatch, capsys) == ""

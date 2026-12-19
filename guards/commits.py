@@ -49,6 +49,29 @@ def resolve(base, path):
     return os.path.normpath(os.path.join(base, os.path.expanduser(path)))
 
 
+def unresolvable(path):
+    """Return whether path holds a shell expansion a guard cannot evaluate."""
+    return "$" in path or "`" in path
+
+
+def follow(base, path):
+    """Resolve path against base as cd would; None when either is unknown."""
+    if unresolvable(path):
+        return None
+    path = os.path.expanduser(path)
+    if os.path.isabs(path):
+        return os.path.normpath(path)
+    return None if base is None else resolve(base, path)
+
+
+UNRESOLVED = (
+    "Blocked: these commands run git in a directory named by a shell expansion "
+    "(`$VAR`, `$(...)` or backticks in a cd or git -C target), so the guards cannot "
+    "check what they would do:\n{commands}\n"
+    "Use a literal path, e.g. run the expansion first and cd to the path it prints."
+)
+
+
 def segments(command):
     """Split a shell command into argv lists, one per simple command."""
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
@@ -78,7 +101,7 @@ def skip_git_options(segment, cwd):
         takes_value = name in GIT_VALUE_OPTS and not inline
         value = inline or (segment[i + 1] if takes_value and i + 1 < len(segment) else "")
         if name == "-C" and value:
-            repo = resolve(repo, value)
+            repo = follow(repo, value)
         i += 2 if takes_value else 1
     return repo, i
 
@@ -274,8 +297,9 @@ def bash_command(event):
     return event.get("cwd") or os.getcwd(), event.get("tool_input", {}).get("command", "")
 
 
-def commands(event):
-    """Yield (cwd, argv) for each simple command in a Bash payload, following cd."""
+def commands(event, strict=False):
+    """Yield (cwd, argv) for each simple command in a Bash payload, following cd.
+    With strict, cwd is None after a cd whose target cannot be known statically."""
     bash = bash_command(event)
     if bash is None:
         return
@@ -283,18 +307,26 @@ def commands(event):
     for segment in segments(bash[1]):
         if segment and segment[0] == "cd":
             target = segment[1] if len(segment) > 1 else "~"
-            cwd, previous = previous if target == "-" else resolve(cwd, target), cwd
+            if target == "-":
+                landed = previous
+            else:
+                landed = follow(cwd, target) if strict else resolve(cwd, target)
+            cwd, previous = landed, cwd
         else:
             yield cwd, segment
 
 
 def committed(event, wanted=_everything):
-    """Yield (repo_root, {path: bytes}) for every git commit the Bash payload would run."""
-    for cwd, segment in commands(event):
+    """Yield (repo_root, {path: bytes}) for every git commit the Bash payload would run;
+    (None, command text) for one whose directory is a shell expansion."""
+    for cwd, segment in commands(event, strict=True):
         commit = parse_commit(segment, cwd)
         if commit is None:
             continue
         repo, all_flag, pathspec = commit
+        if repo is None:
+            yield None, " ".join(segment)
+            continue
         root = git(repo, "rev-parse", "--show-toplevel", text=True)
         if root is None:
             continue
@@ -315,9 +347,15 @@ def deny(reason):
 
 def deny_commits(wanted, collect, explain):
     """Deny the payload's git commits if collect(root, contents) finds anything; return 0."""
-    found = []
+    found, unknown = [], []
     for root, contents in committed(payload(), wanted):
-        found += collect(root, contents)
-    if found:
-        print(json.dumps(deny(explain(found))))
+        if root is None:
+            unknown.append(contents)
+        else:
+            found += collect(root, contents)
+    reasons = [explain(found)] if found else []
+    if unknown:
+        reasons.append(UNRESOLVED.format(commands="\n".join(f"  {c}" for c in unknown)))
+    if reasons:
+        print(json.dumps(deny("\n\n".join(reasons))))
     return 0

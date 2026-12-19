@@ -16,6 +16,7 @@ VALUE_OPTS = frozenset({"-b", "-B", "--reason"})
 TARGET = {"add": 0, "move": 1}
 SUGGEST = ".claude/worktrees"
 SCRATCH = "/scratch"
+UNKNOWN = "nowhere it can be checked: use literal paths for cd, git -C and the worktree"
 
 
 def worktree_target(segment, cwd):
@@ -40,7 +41,7 @@ def worktree_target(segment, cwd):
     index = TARGET[action]
     if len(positional) <= index:
         return None
-    return repo, commits.resolve(repo, positional[index])
+    return repo, commits.follow(repo, positional[index])
 
 
 def main_root(path):
@@ -65,11 +66,14 @@ def suggestion(root, other, target):
 def violations(event, root):
     """Yield (command, target, suggestion) for each worktree the payload misplaces."""
     roots = {}
-    for cwd, segment in commits.commands(event):
+    for cwd, segment in commits.commands(event, strict=True):
         found = worktree_target(segment, cwd)
         if found is None:
             continue
         repo, target = found
+        if repo is None or target is None:
+            yield " ".join(segment), "?", UNKNOWN
+            continue
         if repo not in roots:
             roots[repo] = main_root(repo)
         place = suggestion(root, roots[repo], target)

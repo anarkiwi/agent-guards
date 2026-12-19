@@ -86,7 +86,7 @@ needs. Pin the version; dependabot bumps it.
 
 ### claude
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.3.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.4.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
@@ -104,7 +104,7 @@ The `RUN` runs as root. The repo's `settings.json` then drops its `hooks` key, a
 
 ### codex
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.3.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.4.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
@@ -117,7 +117,7 @@ run without the per-user `/hooks` trust review; the hooks feature is on by defau
 
 ### opencode
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.3.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.4.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
