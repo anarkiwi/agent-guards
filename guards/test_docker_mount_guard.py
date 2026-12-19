@@ -41,6 +41,8 @@ def run(payload, monkeypatch, capsys):
         "docker run -e X=1 -w /w -v M:/t img",
         "/usr/bin/docker run -v M:/t img",
         "docker run -v E:/a img && docker run -v M:/b img",
+        "sudo -u root DOCKER_HOST=x timeout 60 docker run -v M:/t img",
+        "docker run -v E:/a img\ndocker run -v M:/b img",
     ],
 )
 def test_missing_source_denied(scratch, command, monkeypatch, capsys):

@@ -15,6 +15,10 @@
         "hooks": [
           {
             "type": "command",
+            "command": "/usr/local/bin/hook-bypass-guard-hook"
+          },
+          {
+            "type": "command",
             "command": "/usr/local/bin/format-check-hook"
           },
           {

@@ -1,9 +1,10 @@
 #!/usr/bin/python3
 """PreToolUse guard denying git commits whose content fails a required formatter.
 Checks the bytes the commit would record -- index, worktree or pathspec -- so a
-style failure surfaces here rather than in CI."""
+style failure surfaces here rather than in CI; pre_commit.py runs the same check."""
 
 import collections
+import functools
 import subprocess
 import sys
 
@@ -85,8 +86,13 @@ def formattable(path):
     return formatter_for(path) is not None
 
 
+def verdict(repo, contents):
+    """Return the deny reason for {path: bytes} about to be committed in repo, else None."""
+    return commits.judge(contents, formattable, functools.partial(violations, repo), reason)
+
+
 def main():
-    return commits.deny_commits(formattable, violations, reason)
+    return commits.deny_commits(formattable, verdict)
 
 
 if __name__ == "__main__":

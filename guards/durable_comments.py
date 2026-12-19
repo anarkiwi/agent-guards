@@ -2,7 +2,8 @@
 """PreToolUse guard denying git commits whose comments carry a measurement or a narrative.
 A comment holds what the code does and the invariant behind it; a measured number
 belongs in docs and the story of how the code got here belongs in the commit
-message. Given paths instead of a hook payload, it surveys them and reports."""
+message. Given paths instead of a hook payload, it surveys them and reports;
+pre_commit.py runs the same check."""
 
 import argparse
 import pathlib
@@ -225,9 +226,14 @@ def reason(found):
     return f"{DIRECTIVE}\nComments: {detail}{more}"
 
 
+def verdict(_repo, contents):
+    """Return the deny reason for {path: bytes} about to be committed, else None."""
+    return commits.judge(contents, wanted, findings, reason)
+
+
 def hook():
     """Read a hook payload on stdin and deny a commit carrying a stale comment."""
-    return commits.deny_commits(wanted, lambda _, contents: findings(contents), reason)
+    return commits.deny_commits(wanted, verdict)
 
 
 def survey(paths, listing):

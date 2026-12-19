@@ -7,14 +7,17 @@ Shared hooks, directives and tools for the agent containers
 
 ## Guards
 
-`guards/` holds the PreToolUse and SessionStart hooks. Each reads a hook
-payload on stdin and prints a `deny` decision or nothing.
+`guards/` holds the PreToolUse and SessionStart hooks, and a git pre-commit
+hook. Each agent hook reads a hook payload on stdin and prints a `deny`
+decision or nothing.
 
 | Guard | Blocks |
 | --- | --- |
 | `min_comments.py` | Python docstring descriptions over 3 lines (PEP 257, sections excluded), or consecutive comment lines |
-| `format_check.py` | `git commit` whose content fails `black` (Python) or `clang-format` (C/C++) |
-| `durable_comments.py` | `git commit` whose comments carry a measurement, a percentage, a date, or the story of an earlier version |
+| `pre_commit.py` | git pre-commit hook: a commit whose staged content fails the `format_check.py` or `durable_comments.py` checks; then runs the repo's own hook |
+| `hook_bypass_guard.py` | commands skipping or replacing the commit hooks: `--no-verify`, `git commit -n`, `core.hooksPath`, `GIT_CONFIG_GLOBAL`/`SYSTEM`/`NOSYSTEM` |
+| `format_check.py` | `git commit` whose content fails `black` (Python) or `clang-format` (C/C++), early, where predictable |
+| `durable_comments.py` | `git commit` whose comments carry a measurement, a percentage, a date, or the story of an earlier version, early, where predictable |
 | `worktree_guard.py` | a git worktree outside the repo it belongs to |
 | `docker_mount_guard.py` | `docker run -v` with a missing source under `/scratch` |
 | `wait_guard.py` | wait loops that can hang: `pgrep -f`/`ps` or `gh` polled in a loop, `gh pr checks --watch`, sleeping loops with no `timeout`, `inotifywait` on NFS |

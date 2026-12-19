@@ -2,8 +2,8 @@
 """Render the installed agent-guards tree for every client from policy.json.
 
 Writes, under the output directory, the absolute layout every client image
-carries: the guards, pr-wait, each client's hook configuration and its
-directives file. See docs/clients.md."""
+carries: the guards, the git hooks directory, pr-wait, each client's hook
+configuration and its directives file. See docs/clients.md."""
 
 import argparse
 import json
@@ -19,7 +19,10 @@ GUARD_DIR = "usr/local/lib/agent-guards"
 SHARE_DIR = "usr/local/share/agent-guards"
 PR_WAIT = "usr/local/bin/pr-wait"
 KNOWN_HOSTS = f"{GUARD_DIR}/fleet/known_hosts.py"
+GIT_HOOKS = f"{GUARD_DIR}/git-hooks"
+PRE_COMMIT = f"{GIT_HOOKS}/pre-commit"
 INSTALLED_GUARDS = Path("/") / GUARD_DIR
+PRE_COMMIT_SHIM = f'#!/bin/sh\nexec /usr/bin/python3 {INSTALLED_GUARDS}/pre_commit.py "$@"\n'
 NOT_INSTALLED = {"conftest.py", "hooktest.py"}
 CLASSES = ("shell", "write")
 DIRECTIVES = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "opencode": "AGENTS.md"}
@@ -110,6 +113,7 @@ def plan(root, policy_path):
     files = [(f"{GUARD_DIR}/{path.name}", 0o755, path.read_bytes()) for path in sources]
     files.append((PR_WAIT, 0o755, (root / "tools" / "pr_wait.py").read_bytes()))
     files.append((KNOWN_HOSTS, 0o755, (root / "fleet" / "known_hosts.py").read_bytes()))
+    files.append((PRE_COMMIT, 0o755, PRE_COMMIT_SHIM))
     for client in ("claude", "codex"):
         files.append((f"{SHARE_DIR}/{client}/hooks.json", 0o644, as_json(hooks(policy, client))))
     files.append((f"{SHARE_DIR}/opencode/policy.json", 0o644, policy_text))

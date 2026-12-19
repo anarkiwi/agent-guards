@@ -50,6 +50,7 @@ HOST_PREFIXES = ("/", "~", "./", "../")
 
 def run_args(segment):
     """Return the arguments after `docker [container] run|create`, else None."""
+    segment = commits.unwrap(segment).argv
     if not segment or os.path.basename(segment[0]) != "docker":
         return None
     i = 1

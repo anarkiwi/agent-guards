@@ -268,7 +268,6 @@ def test_codex_bash_commit_denied(repo, monkeypatch, capsys):
     assert run(hooktest.codex_bash("git commit -m wip", repo), monkeypatch, capsys) == ""
 
 
-def test_commit_in_an_expanded_directory_denied(repo, monkeypatch, capsys):
-    stage(repo, "m.py", "x = 1\n")
-    detail = reason(run(bash('cd "$(cat pathfile)" && git commit -m t', repo), monkeypatch, capsys))
-    assert "named by a shell expansion" in detail
+def test_commit_in_an_expanded_directory_left_to_the_git_hook(repo, monkeypatch, capsys):
+    stage(repo, "dated.py", DATED_COMMENT)
+    assert run(bash('cd "$(cat pathfile)" && git commit -m t', repo), monkeypatch, capsys) == ""

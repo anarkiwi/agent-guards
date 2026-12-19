@@ -34,6 +34,12 @@ def run(payload, monkeypatch, capsys):
         "git worktree add .claude/worktrees/../../../elsewhere",
         "git worktree move .claude/worktrees/a ../elsewhere",
         "git fetch && git worktree add ok/a && git worktree add ../elsewhere",
+        "GIT_TRACE=1 git worktree add ../elsewhere",
+        "env -u X timeout 30 nice -n 5 git worktree add ../elsewhere",
+        "git fetch\ngit worktree add ok/a\ngit worktree add ../elsewhere",
+        "cd ..\ngit worktree add elsewhere",
+        "pushd .. && git worktree add elsewhere",
+        "env -C .. git worktree add elsewhere",
     ],
 )
 def test_outside_denied(session, command, monkeypatch, capsys):
@@ -211,6 +217,16 @@ def test_codex_workspace_root_beats_call_cwd(session, tmp_path, monkeypatch, cap
 def test_expanded_location_denied(session, command, monkeypatch, capsys):
     detail = reason(run(bash(command, session), monkeypatch, capsys))
     assert "nowhere it can be checked" in detail
+
+
+def test_popd_returns_to_the_session(session, monkeypatch, capsys):
+    command = "pushd .. && popd && git worktree add .claude/worktrees/a"
+    assert run(bash(command, session), monkeypatch, capsys) == ""
+
+
+@pytest.mark.parametrize("command", ["pushd && git worktree add x", "popd\ngit worktree add x"])
+def test_unknown_stack_location_denied(session, command, monkeypatch, capsys):
+    assert "nowhere it can be checked" in reason(run(bash(command, session), monkeypatch, capsys))
 
 
 def test_absolute_cd_after_an_expansion_is_checked(session, monkeypatch, capsys):

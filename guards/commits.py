@@ -1,17 +1,75 @@
 #!/usr/bin/python3
 """Shared hook payload parsing for the guards, for Claude Code and Codex payloads alike.
-Follows `cd`, `git -C` and `&&` chains through a Bash command to the bytes each
-`git commit` in it would record, parses Codex `apply_patch` text, and finds the
-session's project directory."""
+Follows `cd`, `pushd`, `git -C`, wrappers and command lists through a Bash command to
+the bytes each predictable `git commit` in it would record, parses Codex `apply_patch`
+text, and finds the session's project directory."""
 
+import io
 import json
 from collections import namedtuple
 import os
+import re
 import shlex
 import subprocess
 import sys
 
-SEPARATORS = frozenset({"&&", "||", ";", ";;", "|", "&", "(", ")", "\n"})
+SEPARATOR_CHARS = frozenset("();&|\n")
+PUNCTUATION = "();<>|&\n"
+HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z0-9_]+)\2")
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# Shell keywords that may precede a simple command in a list.
+KEYWORDS = frozenset({"!", "{", "if", "then", "else", "elif", "do", "while", "until"})
+# Commands that run their arguments as a command, with their options consuming a value.
+WRAPPERS = {
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "command": frozenset(),
+    "exec": frozenset({"-a"}),
+    "nohup": frozenset(),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
+    "time": frozenset({"-f", "--format", "-o", "--output"}),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "setsid": frozenset(),
+    "sudo": frozenset(
+        {
+            "-u",
+            "--user",
+            "-g",
+            "--group",
+            "-C",
+            "--close-from",
+            "-D",
+            "--chdir",
+            "-h",
+            "--host",
+            "-p",
+            "--prompt",
+            "-r",
+            "--role",
+            "-t",
+            "--type",
+            "-U",
+            "--other-user",
+            "-T",
+            "--command-timeout",
+        }
+    ),
+}
+# Wrapper options that change the directory the wrapped command runs in.
+CHDIR = {"env": frozenset({"-C", "--chdir"}), "sudo": frozenset({"-D", "--chdir"})}
+# git subcommands that change the index or worktree, so a later commit records something else.
+GIT_MUTATORS = frozenset(
+    "add rm mv restore reset checkout switch stash apply am cherry-pick merge rebase commit "
+    "revert pull clean update-index read-tree checkout-index".split()
+)
+# Variables and options that point git at another repository, index or worktree.
+GIT_REDIRECTS = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"})
+GIT_REDIRECT_OPTS = frozenset({"--git-dir", "--work-tree"})
+# Commands that leave the worktree alone, so a later `commit -a` records the files as they are.
+READ_ONLY = frozenset(
+    "echo printf ls pwd cat head tail wc grep true false test [ [[ which type date sleep "
+    "diff for done fi }".split()
+)
 # git options consuming the following token, before the subcommand.
 GIT_VALUE_OPTS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--exec-path", "--namespace"})
 # Commit options consuming a value, so the token after them is not a pathspec.
@@ -42,6 +100,8 @@ PATCH_HEADERS = {
 PATCH_MOVE, PATCH_EOF, PATCH_ENV = "*** Move to: ", "*** End of File", "*** Environment ID:"
 
 PatchFile = namedtuple("PatchFile", "action path fragments")
+Unwrapped = namedtuple("Unwrapped", "argv wrappers chdir assignments")
+CommitArgs = namedtuple("CommitArgs", "all_flag pathspec no_verify messages")
 
 
 def resolve(base, path):
@@ -64,17 +124,45 @@ def follow(base, path):
     return None if base is None else resolve(base, path)
 
 
-UNRESOLVED = (
-    "Blocked: these commands run git in a directory named by a shell expansion "
-    "(`$VAR`, `$(...)` or backticks in a cd or git -C target), so the guards cannot "
-    "check what they would do:\n{commands}\n"
-    "Use a literal path, e.g. run the expansion first and cd to the path it prints."
-)
+class _Lines(io.StringIO):
+    """Text stream whose readline stops before the newline, so a comment ends a command."""
+
+    def readline(self, size=-1):
+        del size
+        start, text = self.tell(), self.getvalue()
+        end = text.find("\n", start)
+        end = len(text) if end < 0 else end
+        self.seek(end)
+        return text[start:end]
 
 
-def segments(command):
-    """Split a shell command into argv lists, one per simple command."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+def drop_heredocs(command):
+    """Return command with each heredoc body removed, since its text is data, not commands."""
+    kept, pending = [], []
+    for line in command.split("\n"):
+        if pending:
+            strip, delimiter = pending[0]
+            if (line.lstrip("\t") if strip else line) == delimiter:
+                pending.pop(0)
+            continue
+        kept.append(line)
+        pending = [(bool(m.group(1)), m.group(3)) for m in HEREDOC.finditer(line)]
+    return "\n".join(kept)
+
+
+def is_separator(token):
+    """True for a punctuation token that ends a simple command, such as `&&`, `);` or a newline."""
+    return bool(token) and set(token) <= SEPARATOR_CHARS
+
+
+def segments(command, heredocs=False):
+    """Split a shell command into argv lists, one per simple command. Unquoted newlines
+    separate commands; heredoc bodies are dropped as data unless heredocs is set."""
+    command = command.replace("\\\n", "")
+    if not heredocs:
+        command = drop_heredocs(command)
+    lexer = shlex.shlex(_Lines(command), posix=True, punctuation_chars=PUNCTUATION)
+    lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     try:
         tokens = list(lexer)
@@ -82,12 +170,61 @@ def segments(command):
         return
     current = []
     for token in tokens:
-        if token in SEPARATORS:
-            yield current
+        if is_separator(token):
+            if current:
+                yield current
             current = []
         else:
             current.append(token)
-    yield current
+    if current:
+        yield current
+
+
+def _wrapper_options(name, argv):
+    """Return (index of the wrapped command, chdir values) past a wrapper's options."""
+    opts, chdirs, i = WRAPPERS[name], [], 1
+    while i < len(argv) and argv[i].startswith("-") and argv[i] != "-":
+        token = argv[i]
+        if token == "--":
+            return i + 1, chdirs
+        if name == "command" and set(token[1:]) & set("vV"):
+            return None, chdirs
+        opt, eq, inline = token.partition("=")
+        takes = opt in opts and not eq
+        if opt in CHDIR.get(name, ()):
+            chdirs.append(inline if eq else argv[i + 1] if i + 1 < len(argv) else "")
+        elif token[:2] in CHDIR.get(name, ()) and not token.startswith("--"):
+            chdirs.append(token[2:])
+        i += 2 if takes else 1
+    return i, chdirs
+
+
+def unwrap(segment):
+    """Return Unwrapped(argv, wrappers, chdir, assignments) for a simple command: the command
+    really run once leading keywords, NAME=value assignments and wrapper commands such as
+    env, sudo, timeout or nohup are stripped, with the wrappers' names, the directories
+    their options change to, and the assignments seen."""
+    argv, wrappers, chdir, assignments = list(segment), [], [], []
+    while argv:
+        name = os.path.basename(argv[0])
+        if argv[0] in KEYWORDS:
+            argv = argv[1:]
+        elif ASSIGNMENT.match(argv[0]):
+            assignments.append(argv[0])
+            argv = argv[1:]
+        elif name in WRAPPERS:
+            start, chdirs = _wrapper_options(name, argv)
+            if start is None:
+                break
+            chdir += [path for path in chdirs if path]
+            rest = argv[start:]
+            if name == "timeout":
+                rest = rest[1:]
+            wrappers.append(name)
+            argv = rest
+        else:
+            break
+    return Unwrapped(argv, wrappers, chdir, assignments)
 
 
 def skip_git_options(segment, cwd):
@@ -106,14 +243,34 @@ def skip_git_options(segment, cwd):
     return repo, i
 
 
-def parse_commit(segment, cwd):
-    """Return (repo_dir, all_flag, pathspec) if the segment is a git commit, else None."""
-    if not segment or os.path.basename(segment[0]) != "git":
+def shell_script(args):
+    """Return the script string of `bash -c SCRIPT` given bash's arguments, else None."""
+    for i, token in enumerate(args):
+        if not token.startswith("-"):
+            return None
+        if not token.startswith("--") and "c" in token[1:]:
+            return args[i + 1] if i + 1 < len(args) else None
+    return None
+
+
+def git_invocation(segment, cwd):
+    """Return (repo dir, subcommand argv, redirected) for a segment running git, else None.
+    redirected when --git-dir, --work-tree or a GIT_DIR-style assignment points git elsewhere."""
+    run = unwrap(segment)
+    if not run.argv or os.path.basename(run.argv[0]) != "git":
         return None
-    repo, i = skip_git_options(segment, cwd)
-    if i >= len(segment) or segment[i] != "commit":
-        return None
-    args, all_flag, pathspec, literal = segment[i + 1 :], False, [], False
+    for path in run.chdir:
+        cwd = follow(cwd, path)
+    repo, i = skip_git_options(run.argv, cwd)
+    redirected = any(a.partition("=")[0] in GIT_REDIRECTS for a in run.assignments) or any(
+        opt.partition("=")[0] in GIT_REDIRECT_OPTS for opt in run.argv[1:i]
+    )
+    return repo, run.argv[i:], redirected
+
+
+def commit_args(args):
+    """Return CommitArgs(all_flag, pathspec, no_verify, messages) for `git commit` arguments."""
+    all_flag, no_verify, pathspec, messages, literal = False, False, [], [], False
     j = 0
     while j < len(args):
         token, j = args[j], j + 1
@@ -122,15 +279,35 @@ def parse_commit(segment, cwd):
         elif token == "--":
             literal = True
         elif token.startswith("--"):
+            name, eq, inline = token.partition("=")
             all_flag = all_flag or token == "--all"
-            j += token.partition("=")[0] in COMMIT_VALUE_LONG and "=" not in token
+            no_verify = no_verify or token == "--no-verify"
+            takes = name in COMMIT_VALUE_LONG and not eq
+            if name == "--message":
+                messages.append(inline if eq else args[j] if j < len(args) else "")
+            j += takes
         else:
             for k, char in enumerate(token[1:], 1):
                 if char in COMMIT_VALUE_SHORT:
-                    j += k == len(token) - 1
+                    attached = k < len(token) - 1
+                    if char == "m":
+                        messages.append(
+                            token[k + 1 :] if attached else args[j] if j < len(args) else ""
+                        )
+                    j += not attached
                     break
                 all_flag = all_flag or char == "a"
-    return repo, all_flag, pathspec
+                no_verify = no_verify or char == "n"
+    return CommitArgs(all_flag, pathspec, no_verify, messages)
+
+
+def parse_commit(segment, cwd):
+    """Return (repo_dir, all_flag, pathspec) if the segment is a git commit, else None."""
+    found = git_invocation(segment, cwd)
+    if found is None or found[1][:1] != ["commit"]:
+        return None
+    args = commit_args(found[1][1:])
+    return found[0], args.all_flag, args.pathspec
 
 
 def git(repo, *args, text=False):
@@ -297,41 +474,82 @@ def bash_command(event):
     return event.get("cwd") or os.getcwd(), event.get("tool_input", {}).get("command", "")
 
 
+def _target(args):
+    """Return the directory operand of cd or pushd, skipping their options."""
+    operands = [a for a in args if not a.startswith("-") or a == "-"]
+    return operands[0] if operands else None
+
+
 def commands(event, strict=False):
-    """Yield (cwd, argv) for each simple command in a Bash payload, following cd.
-    With strict, cwd is None after a cd whose target cannot be known statically."""
+    """Yield (cwd, argv) for each simple command in a Bash payload, following cd, pushd and
+    popd. With strict, cwd is None after a directory change that cannot be known statically."""
     bash = bash_command(event)
     if bash is None:
         return
     cwd = previous = bash[0]
+    stack = []
     for segment in segments(bash[1]):
-        if segment and segment[0] == "cd":
-            target = segment[1] if len(segment) > 1 else "~"
+        head, args = segment[0], segment[1:]
+        if head == "cd":
+            target = _target(args) or "~"
             if target == "-":
                 landed = previous
             else:
                 landed = follow(cwd, target) if strict else resolve(cwd, target)
             cwd, previous = landed, cwd
+        elif head == "pushd":
+            target = _target(args)
+            if "-n" not in args:
+                stack.append(cwd)
+                if target is None or target.startswith(("+", "-")):
+                    landed = None if strict else cwd
+                else:
+                    landed = follow(cwd, target) if strict else resolve(cwd, target)
+                cwd, previous = landed, cwd
+        elif head == "popd":
+            landed = stack.pop() if stack else (None if strict else cwd)
+            cwd, previous = landed, cwd
         else:
             yield cwd, segment
 
 
+def toplevel(repo):
+    """Return the worktree root holding repo, or None when it is unknown or not a repo."""
+    if repo is None:
+        return None
+    root = git(repo, "rev-parse", "--show-toplevel", text=True)
+    return root.strip() if root else None
+
+
+def _redirects(segment):
+    return any(token.partition("=")[0] in GIT_REDIRECTS and "=" in token for token in segment)
+
+
 def committed(event, wanted=_everything):
-    """Yield (repo_root, {path: bytes}) for every git commit the Bash payload would run;
-    (None, command text) for one whose directory is a shell expansion."""
+    """Yield (repo_root, {path: bytes}) for each git commit in the Bash payload whose content
+    can be predicted before the command runs. A commit is skipped -- left to the git
+    pre-commit hook -- when its directory is unknown, git is pointed at another repo, index
+    or worktree, or an earlier command in the payload changes what it would record."""
+    mutated, edited, redirected = set(), False, False
     for cwd, segment in commands(event, strict=True):
-        commit = parse_commit(segment, cwd)
-        if commit is None:
+        redirected = redirected or _redirects(segment)
+        found = git_invocation(segment, cwd)
+        if found is None:
+            argv = unwrap(segment).argv
+            edited = edited or bool(argv and os.path.basename(argv[0]) not in READ_ONLY)
             continue
-        repo, all_flag, pathspec = commit
-        if repo is None:
-            yield None, " ".join(segment)
+        repo, sub, elsewhere = found
+        if sub[:1] != ["commit"]:
+            if sub[:1] and sub[0] in GIT_MUTATORS:
+                mutated.add(toplevel(repo))
             continue
-        root = git(repo, "rev-parse", "--show-toplevel", text=True)
-        if root is None:
+        args = commit_args(sub[1:])
+        root = toplevel(repo)
+        stale = None in mutated or root in mutated or (edited and (args.all_flag or args.pathspec))
+        mutated.add(root)
+        if root is None or redirected or elsewhere or stale:
             continue
-        root = root.strip()
-        yield root, commit_contents(root, all_flag, pathspec, wanted)
+        yield root, commit_contents(root, args.all_flag, args.pathspec, wanted)
 
 
 def deny(reason):
@@ -345,17 +563,21 @@ def deny(reason):
     }
 
 
-def deny_commits(wanted, collect, explain):
-    """Deny the payload's git commits if collect(root, contents) finds anything; return 0."""
-    found, unknown = [], []
+def judge(contents, wanted, collect, explain):
+    """Return explain(found) for what collect finds in the wanted part of {path: bytes}, else
+    None: the shape of every commit check, shared by the PreToolUse guards and pre_commit.py."""
+    found = collect({path: blob for path, blob in contents.items() if wanted(path)})
+    return explain(found) if found else None
+
+
+def deny_commits(wanted, verdict):
+    """Deny the payload's predictable git commits when verdict(root, contents) returns a
+    reason for any of them; return 0."""
+    reasons = []
     for root, contents in committed(payload(), wanted):
-        if root is None:
-            unknown.append(contents)
-        else:
-            found += collect(root, contents)
-    reasons = [explain(found)] if found else []
-    if unknown:
-        reasons.append(UNRESOLVED.format(commands="\n".join(f"  {c}" for c in unknown)))
+        found = verdict(root, contents)
+        if found:
+            reasons.append(found)
     if reasons:
-        print(json.dumps(deny("\n\n".join(reasons))))
+        print(json.dumps(deny("\n\n".join(dict.fromkeys(reasons)))))
     return 0

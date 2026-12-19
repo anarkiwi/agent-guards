@@ -4,7 +4,8 @@ Agent hooks under `guards/`. Most are PreToolUse guards: each reads a hook
 payload (`tool_name`, `cwd`, `tool_input`) on stdin and, on a violation,
 prints a `deny` decision (`hookSpecificOutput.permissionDecision`) on stdout;
 silence (exit 0, no output) allows the call. `worktree_prune.py` is a
-SessionStart hook that tidies merged branches before the session begins.
+SessionStart hook that tidies merged branches before the session begins, and
+`pre_commit.py` is a git pre-commit hook (see [Commit hook](#commit-hook)).
 
 Guards run on the system `python3`, pinned by shebang so a session's activated
 venv does not shadow it; `pygments`, their only third-party dependency, comes
@@ -58,12 +59,65 @@ order), like an `Edit` `new_string`; the `Move to` path decides whether it is
 Python; `Delete File` adds nothing. A patch that does not parse is allowed,
 since Codex would reject it too.
 
+## Commit hook
+
+The formatting and comment checks run in two layers:
+
+1. **git pre-commit hook (authoritative).** `pre_commit.py`, installed with a
+   shim at `/usr/local/lib/agent-guards/git-hooks/pre-commit`, which each client
+   enables with `git config --system core.hooksPath
+   /usr/local/lib/agent-guards/git-hooks`. git runs it in the worktree root for
+   every commit however the commit was started -- a `bash -c` string, a script,
+   `xargs`, a wrapper, a multi-line command, a `git add` in the same call. It
+   reads every staged file from the index git hands it (`GIT_INDEX_FILE`, so
+   `commit -a` and `commit <pathspec>` see exactly what they record), runs the
+   `format_check.py` and `durable_comments.py` checks, prints their reasons to
+   stderr and exits 1 on any finding. A missing formatter fails the commit with
+   an install message. With nothing staged it skips its own checks. It then runs
+   the repo's own `$(git rev-parse --git-common-dir)/hooks/pre-commit`, when that
+   is executable, with the same arguments and stdin and returns its status, so a
+   repo's hook still runs although the system `core.hooksPath` hides it.
+2. **PreToolUse guards (early feedback).** `format_check.py` and
+   `durable_comments.py` predict a commit's content from the `Bash` command and
+   deny it before it runs, only where that prediction is sure (see
+   [commits.py](#commitspy)); anything else is left to the hook, so they never
+   deny a commit the hook would accept.
+
+`hook_bypass_guard.py` denies the commands that would skip or replace the hook.
+Not covered: plumbing that writes commits without hooks (`git commit-tree`,
+`git update-ref`), a repo whose own local `core.hooksPath` (husky and the like)
+overrides the system one, and `--no-verify` used outside the guarded shell,
+such as in a script written to disk and then run.
+
+## hook_bypass_guard.py
+
+Denies a `Bash` command that would skip or replace the commit hooks:
+
+- `--no-verify`, or any abbreviation git accepts (`--no-veri`...), anywhere in
+  the text, unless every occurrence is inside a `git commit -m`/`--message`
+  value, so a message may still mention it;
+- `git commit -n`, alone or clustered (`-nm`, `-anm`), found by parsing the
+  commit's options, so `-m n` and `-mn` (a message of `n`) pass;
+- `hooksPath` in any case anywhere in the text (`git -c core.hooksPath=...`,
+  `git config`, `GIT_CONFIG_KEY_*`, a hand-edited config file);
+- any mention of `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` or
+  `GIT_CONFIG_NOSYSTEM`.
+
+The raw text is scanned as well as the parsed commands, and heredoc bodies,
+`bash|sh|zsh|dash|ksh -c` strings, `eval` and `xargs` arguments are parsed as
+commands too, so none of them hides a bypass. A message held in a heredoc
+counts as a message. The cost of the raw scan: any other mention of these
+strings, such as `npm --no-verify` or `git config --get core.hooksPath`, is
+denied too. The deny says the hooks are managed by the container and to fix the
+reported problem instead.
+
 ## format_check.py
 
 Enforces the formatting CI checks, at commit time rather than after a push.
-Matches `git commit` in the `Bash` command — through `&&` chains, a preceding
-`cd`, and `git -C <dir>` — then reconstructs exactly what that commit would
-record and denies it if any file fails its formatter:
+Matches `git commit` in the `Bash` command, predicts what that commit would
+record (see [commits.py](#commitspy)) and denies it if any file fails its
+formatter; the [commit hook](#commit-hook) runs the same check on what git
+actually records:
 
 | Suffix | Formatter |
 | --- | --- |
@@ -81,19 +135,17 @@ command that fixes them all.
 Both formatters are installed from apt in the image, and CI installs the same
 packages so the two agree. A formatter missing from `PATH` is itself a denial —
 per directive, install it rather than skip the check. Unparseable commands,
-non-`Bash` calls, paths outside a repo, and unknown suffixes fall through to
-*allow*. A commit whose directory comes from a shell expansion (`$VAR`, `$(...)`
-or backticks in a `cd` or `git -C` target) cannot be checked, so it is denied
-with a request for a literal path; an absolute literal `cd` after the expansion
-makes the directory known again. `durable_comments.py` shares this rule.
+non-`Bash` calls, paths outside a repo, unknown suffixes and commits whose
+content cannot be predicted fall through to *allow*, for the hook to check.
 
 ## durable_comments.py
 
 Enforces the directive that a comment states what the code does and the
 invariant behind it, never a measurement or the story of how the code got here.
-Matches `git commit` in the `Bash` command with the same parsing as
+Matches `git commit` in the `Bash` command with the same prediction as
 `format_check.py` (see [commits.py](#commitspy)), reconstructs the bytes that
-commit would record, and denies it when a comment or docstring carries:
+commit would record, and denies it when a comment or docstring carries (the
+[commit hook](#commit-hook) runs the same check on what git records):
 
 - a measured quantity — a number with a time, size, rate, power or throughput
   unit (`30ms`, `4 GiB`, `900 Mbps`),
@@ -129,7 +181,8 @@ tracked tree (`.github/workflows/ci.yml`):
 Enforces that a git worktree lives inside the repo it belongs to, so branches
 stay beside their checkout instead of scattering across the shared filesystem.
 Walks the `Bash` command with the same parsing as the commit guards (`cd`,
-`git -C`, `&&` chains) and finds each `git worktree add <path>` and
+`pushd`/`popd`, `git -C`, wrappers, command lists and newlines) and finds each
+`git worktree add <path>` and
 `git worktree move <worktree> <new-path>`, skipping the options that take a
 value (`-b`, `-B`, `--reason`) and honouring `--`. The target is resolved the
 way git would -- against the cwd after any `-C` -- then through `realpath`, so
@@ -146,15 +199,16 @@ nested in the session repo gets no worktrees. A session started outside any
 repo is unconstrained. The deny names each offending command, its target and
 where it belongs, `<repo>/.claude/worktrees/<branch>`, which must be gitignored
 -- this repo ignores `/.claude/worktrees/`. A worktree whose repo or path comes
-from a shell expansion is denied, since where it lands cannot be checked.
+from a shell expansion is denied, since where it lands cannot be checked and no
+git hook covers worktrees.
 
 ## docker_mount_guard.py
 
 Enforces that a container bind mount never creates a directory on the shared
 filesystem. The Docker daemon creates a missing `-v`/`--volume` source as root,
 which leaves a stray root-owned directory outside any repo. Walks the `Bash`
-command with the same parsing as the other guards (`cd`, `&&` chains) and finds
-each `docker run`, `docker create`, `docker container run` and
+command with the same parsing as the other guards (`cd`, command lists,
+wrappers such as `sudo`) and finds each `docker run`, `docker create`, `docker container run` and
 `docker container create`, skipping docker's global options (`-H`, `--context`,
 `--config`, `--log-level`, the TLS options, ...). The `run`/`create` options are
 parsed up to the image, so arguments to the container's own command are never
@@ -193,8 +247,8 @@ included; `watch <cmd>` counts as a loop around its command. A polling loop is a
 body sleeps; a `for` over a word list that does not sleep runs a finite batch,
 so `gh` inside it is allowed unless an enclosing loop polls. The `pgrep`/`ps`
 rule applies inside any loop, since the self-match does not depend on polling. Wrappers (`timeout`,
-`env`, `nice`, `nohup`, `setsid`, `stdbuf`, `sudo`, leading `VAR=value`) are
-skipped to find the real command, and `bash|sh|zsh -c SCRIPT` is scanned as a
+`env`, `nice`, `nohup`, `setsid`, `stdbuf`, `sudo`, `command`, `exec`, `time`,
+leading `VAR=value`) are skipped with `commits.unwrap()` to find the real command, and `bash|sh|zsh -c SCRIPT` is scanned as a
 nested command, bounded when a `timeout` wraps it. Heredoc bodies are data and
 are not scanned. It is a token scanner, not a shell interpreter: an unparseable
 command is allowed.
@@ -237,28 +291,63 @@ goes to stdout, which Claude Code shows to the session as context.
 ## commits.py
 
 Shared parsing rather than a guard of its own: every guard imports it.
-`commands()` walks the command through `cd` and `&&` chains, yielding each
-simple command with the cwd it runs in (with `strict=True`, `None` after a `cd`
-to a target `follow()` cannot know: one holding `$` or a backtick, or relative to
-an unknown directory), and `skip_git_options()` finds a git
-subcommand past `-C` and the other global options. On top of those it walks the `Bash` command through `cd`, `git -C` and `&&` chains, works
-out which files each `git commit` in it would record — index content, or
-worktree content under `-a`/`--all` and a trailing pathspec — and returns them
-as bytes, along with the `deny` payload the guards emit, `deny_commits()` (the
-whole body of a guard over committed content), `bash_command()` and
-`contains()`. `project_dir(event)` returns the [project directory](#payloads),
-and `parse_patch(text)` returns a `PatchFile(action, path, fragments)` per file
-of an `apply_patch` text (`add`/`update`/`delete`; `path` is the `Move to`
+
+- `segments(command)` splits a command into simple commands on `&&`, `||`,
+  `;`, `|`, `&`, parentheses and unquoted newlines; a `\`-newline joins lines,
+  a `#` comment ends at its line, and heredoc bodies are dropped as data
+  (`heredocs=True` keeps them as commands).
+- `unwrap(segment)` returns the command really run, past leading keywords
+  (`if`, `then`, `do`, `!`...), `NAME=value` assignments and wrappers with their
+  options (`env`, `command`, `exec`, `nohup`, `nice`, `timeout`, `time`,
+  `stdbuf`, `sudo`, `setsid`), with the wrappers' names, the directories
+  `env -C`/`sudo -D` change to, and the assignments. `command -v` is a query,
+  not a wrapper.
+- `commands(event, strict)` walks a `Bash` payload through `cd`, `pushd` and
+  `popd`, yielding each simple command with its cwd (with `strict=True`, `None`
+  after a directory change `follow()` cannot know: a target holding `$` or a
+  backtick, one relative to an unknown directory, or an unknown stack entry).
+- `git_invocation(segment, cwd)` finds git past wrappers, `-C` and the other
+  global options, and reports whether `--git-dir`, `--work-tree` or a
+  `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`/`GIT_COMMON_DIR` assignment points
+  it elsewhere; `commit_args(args)` parses `git commit` options into `-a`, the
+  pathspec, `-n`/`--no-verify` and the `-m` messages.
+- `committed(event, wanted)` predicts what each `git commit` in the payload
+  would record — index content, or worktree content under `-a`/`--all` and a
+  trailing pathspec — and returns it as bytes. It predicts only the simple
+  case, a commit of what is already staged or already in the worktree, and
+  skips (leaving it to the [commit hook](#commit-hook)) a commit:
+  - whose directory is unknown (a shell expansion),
+  - with git pointed at another repo, index or worktree,
+  - after an earlier command in the same payload that changes that repo's index
+    or worktree (`git add`, `rm`, `mv`, `restore`, `reset`, `checkout`,
+    `switch`, `stash`, `apply`, `am`, `cherry-pick`, `merge`, `rebase`,
+    `commit`, `revert`, `pull`, `clean` and the index plumbing), or a git
+    mutation in an unknown directory,
+  - reading the worktree (`-a`, pathspec) after any earlier command that is not
+    known to leave files alone,
+  - run inside `bash -c`, `sh -c`, `eval`, `xargs` or a script, which are not
+    parsed at all.
+- `judge(contents, wanted, collect, explain)` is the shape of every commit
+  check, shared by the guards and `pre_commit.py`; `deny_commits(wanted,
+  verdict)` is the whole body of a commit guard; `toplevel()`,
+  `commit_contents()`, `bash_command()`, `contains()` and `deny()` are the
+  helpers around them.
+
+`project_dir(event)` returns the [project directory](#payloads), and
+`parse_patch(text)` returns a `PatchFile(action, path, fragments)` per file of
+an `apply_patch` text (`add`/`update`/`delete`; `path` is the `Move to`
 destination when present; `fragments` is the new file for `add` and each hunk's
-new side for `update`), or `[]` when the patch is malformed. The image installs it at
-`/usr/local/lib/agent-guards/commits.py`, beside the guards and keeping its module name: that
-directory is the script directory, so it is on `sys.path` when a guard runs.
+new side for `update`), or `[]` when the patch is malformed. The image installs
+it at `/usr/local/lib/agent-guards/commits.py`, beside the guards and keeping
+its module name: that directory is the script directory, so it is on
+`sys.path` when a guard or `pre_commit.py` runs.
 
 ## Testing
 
     cd guards
     pytest -n auto --cov=min_comments --cov=format_check --cov=commits \
         --cov=durable_comments --cov=worktree_guard --cov=worktree_prune \
-        --cov=docker_mount_guard --cov=wait_guard --cov-fail-under=85
+        --cov=docker_mount_guard --cov=wait_guard --cov=pre_commit \
+        --cov=hook_bypass_guard --cov-fail-under=85
 
 `black --check .` and `pylint` also run in CI (`.github/workflows/ci.yml`).

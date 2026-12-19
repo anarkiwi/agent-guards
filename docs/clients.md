@@ -30,7 +30,8 @@ is exactly that tree on `scratch`):
 
 | Path | Mode | Content |
 | --- | --- | --- |
-| `/usr/local/lib/agent-guards/<name>.py` | 0755 | every `guards/*.py` except tests, `conftest.py` and `hooktest.py`, so a shared module such as `commits.py` sits on the guards' `sys.path` |
+| `/usr/local/lib/agent-guards/<name>.py` | 0755 | every `guards/*.py` except tests, `conftest.py` and `hooktest.py`, so a shared module such as `commits.py` sits on the guards' `sys.path`; includes `pre_commit.py` |
+| `/usr/local/lib/agent-guards/git-hooks/pre-commit` | 0755 | shim running `/usr/bin/python3 /usr/local/lib/agent-guards/pre_commit.py "$@"`, in the directory `core.hooksPath` names |
 | `/usr/local/bin/pr-wait` | 0755 | `tools/pr_wait.py` |
 | `/usr/local/lib/agent-guards/fleet/known_hosts.py` | 0755 | `fleet/known_hosts.py`, run by each client's `run.sh` in its built image (see [fleet.md](fleet.md)) |
 | `/usr/local/share/agent-guards/claude/hooks.json` | 0644 | `{"hooks": ...}` for Claude Code's `settings.json` |
@@ -41,7 +42,8 @@ is exactly that tree on `scratch`):
 | `/usr/local/share/agent-guards/opencode/policy.json` | 0644 | `policy.json`, read by the plugin from beside itself |
 | `/usr/local/share/agent-guards/opencode/AGENTS.md` | 0644 | directives |
 
-Hook commands are the absolute guard paths. Guards run on `/usr/bin/python3`
+Hook commands are the absolute guard paths. Modules no policy group names,
+such as `commits.py` and `pre_commit.py`, install all the same. Guards run on `/usr/bin/python3`
 by shebang, so a client image needs `python3`, `python3-pygments`, `black` and
 `clang-format` from apt, plus `git` and `gh`.
 
@@ -82,15 +84,20 @@ exports only `Guards`.
 ## Consuming the image
 
 Each client adds the `FROM` line before its own stages and copies what it
-needs. Pin the version; dependabot bumps it.
+needs. Pin the version; dependabot bumps it. Every client enables the
+[commit hook](guards.md#commit-hook) with this line, run as root after the
+`COPY` of `/usr/local/lib/agent-guards/`:
+
+    RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks
 
 ### claude
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.4.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.5.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
     COPY --from=guards /usr/local/share/agent-guards/claude/ /usr/local/share/agent-guards/claude/
+    RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks
     COPY --from=guards --chown=${UID}:${GID} \
         /usr/local/share/agent-guards/claude/CLAUDE.md "${HOME_DIR}/.claude/CLAUDE.md"
     COPY settings.json /tmp/settings.json
@@ -104,11 +111,12 @@ The `RUN` runs as root. The repo's `settings.json` then drops its `hooks` key, a
 
 ### codex
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.4.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.5.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
     COPY --from=guards /usr/local/share/agent-guards/codex/hooks.json /etc/codex/hooks.json
+    RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks
     COPY --from=guards --chown=${UID}:${GID} \
         /usr/local/share/agent-guards/codex/AGENTS.md "${HOME_DIR}/.codex/AGENTS.md"
 
@@ -117,10 +125,11 @@ run without the per-user `/hooks` trust review; the hooks feature is on by defau
 
 ### opencode
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.4.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.5.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
+    RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks
     USER ${CONTAINER_USER}
     COPY --from=guards --chown=${UID}:${GID} \
         /usr/local/share/agent-guards/opencode/AGENTS.md "${HOME_DIR}/.config/opencode/AGENTS.md"
