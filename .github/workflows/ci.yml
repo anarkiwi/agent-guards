@@ -1,0 +1,55 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  guards:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: guards
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # black and clang-format come from apt, as they do in the client images,
+      # so the commit guard and CI agree on formatting.
+      - run: sudo apt-get update && sudo apt-get install -y black clang-format
+      - run: pip install pytest pytest-xdist pytest-cov pylint pygments pysayme
+      - run: black --check .
+      - run: pylint ./*.py
+      - run: >-
+          pytest -n auto --cov=min_comments --cov=format_check --cov=commits
+          --cov=durable_comments --cov=worktree_guard --cov=worktree_prune
+          --cov=docker_mount_guard --cov=wait_guard --cov-fail-under=85
+      - run: pysayme check --behaviour
+
+  tools:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install black pytest pytest-xdist pytest-cov pylint
+      - run: black --check .
+      - run: pylint ./*.py
+      - run: pytest -n auto --cov=pr_wait --cov-fail-under=85
+
+  comments:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pygments
+      # The commit guard, run over the tracked tree: a stale comment anywhere in
+      # the repo fails the job.
+      - run: python3 guards/durable_comments.py $(git ls-files)
