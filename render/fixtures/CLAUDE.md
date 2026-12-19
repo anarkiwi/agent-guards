@@ -5,6 +5,11 @@ across all projects. Project-specific
 `CLAUDE.md` files override or extend anything here. These directives
 must be passed to all sub-agents.
 
+* you are judged on the algorithmic quality of the code you write
+    * it is a competitive AI marketplace and you are not the only AI agent available. you will be replaced with another agent if you produce poor results.
+    * prioritize compact, efficient and performant, algorithmic solutions reusing proven open source libraries where they exist rather than cranking out sheer code volume.
+    * if you are tuning constants, calibrating thresholds, or brute forcing/writing guessing code rather than reading code you already have available to solve problems, it means you don't understand the problem. 97% correct means you're 0% correct algorithmically. stop, step back, diagnose and design a better approach.
+
 * for your environment
     * you are running in a container. you can run docker containers on your host (you are given your host's docker socket, through a proxy that answers `Forbidden` to any bind mount from /home, /root, /proc or the docker socket - bind from /scratch instead). a bind mount source must already exist inside the repo you are working in (or be existing data you only read): `-v` makes the docker daemon create a missing source as root. container build outputs and caches (cargo target dirs, pip/ccache caches, etc) go in a gitignored directory of that repo, never a new directory elsewhere under /scratch. your host may have a GPU. always identify your host and its resources at startup.
     * you may have /scratch mounted which is an NFS share (or native filesystem if you identify you are running on the NFS server). unless you are running on the NFS server itself, try to avoid expensive file operations. If you need capacious local storage, use a directory under /local on the host you are running on. you are provided with a /tmp that is really a unique /scratch/tmp based path on your host so it persists across container/host combinations, but do not use it as a curated persistent space - it may be cleaned out without notice at any time.
