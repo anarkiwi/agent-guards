@@ -21,12 +21,10 @@ UNKNOWN = "nowhere it can be checked: use literal paths for cd, git -C and the w
 
 def worktree_target(segment, cwd):
     """Return (repo dir, target path) for a `git worktree add|move` segment, else None."""
-    if not segment or os.path.basename(segment[0]) != "git":
+    found = commits.git_invocation(segment, cwd)
+    if found is None or found[1][:1] != ["worktree"] or len(found[1]) < 2:
         return None
-    repo, i = commits.skip_git_options(segment, cwd)
-    if segment[i : i + 1] != ["worktree"] or i + 1 >= len(segment):
-        return None
-    action, args = segment[i + 1], segment[i + 2 :]
+    repo, (_, action, *args), _ = found
     if action not in TARGET:
         return None
     positional, j, literal = [], 0, False

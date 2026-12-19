@@ -22,6 +22,7 @@
       {
         "class": "shell",
         "guards": [
+          "hook_bypass_guard",
           "format_check",
           "durable_comments",
           "worktree_guard",

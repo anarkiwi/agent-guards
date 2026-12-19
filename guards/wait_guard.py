@@ -4,33 +4,19 @@ Flags self-matching PID polls, GitHub polling loops, sleeping loops with no dead
 and inotifywait on NFS, naming the sanctioned replacement for each. A token scanner,
 not a shell interpreter: heuristic, and unparseable commands are allowed."""
 
-import itertools
 import json
 import os
-import re
 import sys
 
 import commits
 
 SCRATCH = "/scratch"
-SEPARATOR_CHARS = frozenset("();&|")
 PREFIXES = frozenset({"!", "{", "}", "if", "then", "else", "elif", "do", "time", "fi"})
 LOOPS = frozenset({"while", "until", "for"})
 POLLING = frozenset({"while", "until", "cfor", "watch"})
 UNBOUNDED = frozenset({"while", "until", "cfor"})
 SHELLS = frozenset({"bash", "sh", "zsh"})
-ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z0-9_]+)\2")
 COUNTER_TESTS = frozenset({"-lt", "-le", "-gt", "-ge"})
-WRAPPER_VALUE_OPTS = {
-    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
-    "nohup": frozenset(),
-    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
-    "nice": frozenset({"-n", "--adjustment"}),
-    "setsid": frozenset(),
-    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
-    "sudo": frozenset({"-u", "--user", "-g", "--group", "-C", "-D", "-h", "-p", "-r", "-t"}),
-}
 WATCH_VALUE_OPTS = frozenset({"-n", "--interval"})
 GH_VALUE_OPTS = frozenset({"-R", "--repo", "--hostname"})
 GH_POLLED = frozenset({"pr", "run", "api"})
@@ -77,35 +63,9 @@ MESSAGES = {
 }
 
 
-def drop_heredocs(command):
-    """Return command with each heredoc body removed, since its text is data, not commands."""
-    kept, pending = [], []
-    for line in command.split("\n"):
-        if pending:
-            strip, delimiter = pending[0]
-            if (line.lstrip("\t") if strip else line) == delimiter:
-                pending.pop(0)
-            continue
-        kept.append(line)
-        pending = [(bool(m.group(1)), m.group(3)) for m in HEREDOC.finditer(line)]
-    return "\n".join(kept)
-
-
 def counted(condition):
     """Return whether a loop condition is a numeric test, as a counter bounding the loop."""
     return any(token in COUNTER_TESTS for token in condition)
-
-
-def pieces(segment):
-    """Yield (words, following token) for a segment split again on punctuation runs like `);`."""
-    groups = [(sep, list(group)) for sep, group in itertools.groupby(segment, key=is_separator)]
-    for i, (separator, group) in enumerate(groups):
-        if not separator:
-            yield group, groups[i + 1][1][0] if i + 1 < len(groups) else None
-
-
-def is_separator(token):
-    return bool(token) and set(token) <= SEPARATOR_CHARS
 
 
 def strip_prefixes(words):
@@ -126,39 +86,8 @@ def skip_options(args, value_opts):
     return i
 
 
-def unwrap(words):
-    """Return (real command words, whether a `timeout` wraps it)."""
-    bounded = False
-    while words:
-        name = os.path.basename(words[0])
-        if ASSIGNMENT.match(words[0]):
-            words = words[1:]
-        elif name in WRAPPER_VALUE_OPTS:
-            rest = words[1:]
-            rest = rest[skip_options(rest, WRAPPER_VALUE_OPTS[name]) :]
-            if name == "env":
-                while rest and ASSIGNMENT.match(rest[0]):
-                    rest = rest[1:]
-            if name == "timeout":
-                bounded, rest = True, rest[1:]
-            words = rest
-        else:
-            break
-    return words, bounded
-
-
 def short_flag(token, char):
     return token.startswith("-") and not token.startswith("--") and char in token[1:]
-
-
-def shell_script(args):
-    """Return the script string of `bash -c SCRIPT`, else None."""
-    for i, token in enumerate(args):
-        if not token.startswith("-"):
-            return None
-        if short_flag(token, "c"):
-            return args[i + 1] if i + 1 < len(args) else None
-    return None
 
 
 def inotify_paths(args):
@@ -207,16 +136,17 @@ def check(words, cwd, bounded, loops):
     """Yield violation keys for one simple command run inside the open loops.
     A key that only a polling loop makes a violation waits in the innermost loop
     until that loop closes and shows whether it polls."""
-    words, wrapped = unwrap(words)
+    run = commits.unwrap(words)
+    words = run.argv
     if not words:
         return
-    bounded = bounded or wrapped
+    bounded = bounded or "timeout" in run.wrappers
     name, args = os.path.basename(words[0]), words[1:]
     if name == "sleep":
         for loop in loops:
             loop["sleeps"] = True
     elif name in SHELLS:
-        script = shell_script(args)
+        script = commits.shell_script(args)
         if script is not None:
             yield from scan(script, cwd, bounded, loops)
     elif name == "watch":
@@ -234,32 +164,30 @@ def check(words, cwd, bounded, loops):
 
 def scan(command, cwd, bounded=False, outer=()):
     """Yield violation keys for a shell command string, given the loops around it."""
-    command = drop_heredocs(command.replace("\\\n", "")).replace("\n", "\n;")
     event = {"tool_name": "Bash", "cwd": cwd, "tool_input": {"command": command}}
     loops = list(outer)
-    for seg_cwd, segment in commits.commands(event):
-        for piece, following in pieces(segment):
-            if len(loops) > len(outer) and loops[-1]["header"]:
-                if piece[0] != "do":
-                    loops[-1]["bounded"] = True
-                    continue
-                loops[-1]["header"] = False
-            words = strip_prefixes(piece)
-            if words[:1] == ["done"]:
-                if len(loops) > len(outer):
-                    loop = loops.pop()
-                    if loop["kind"] in UNBOUNDED and loop["sleeps"] and not loop["bounded"]:
-                        yield "unbounded"
-                    yield from close(loop, loops)
+    for seg_cwd, piece in commits.commands(event):
+        if len(loops) > len(outer) and loops[-1]["header"]:
+            if piece[0] != "do":
+                loops[-1]["bounded"] = True
                 continue
-            if words[:1] and words[0] in LOOPS:
-                kind, words = words[0], strip_prefixes(words[1:])
-                if kind == "for":
-                    cstyle = words == [] and (following or "").startswith("((")
-                    kind, words = ("cfor" if cstyle else "for"), []
-                loops.append(new_loop(kind, bounded or counted(words)))
-                loops[-1]["header"] = kind == "cfor"
-            yield from check(words, seg_cwd, bounded, loops)
+            loops[-1]["header"] = False
+        words = strip_prefixes(piece)
+        if words[:1] == ["done"]:
+            if len(loops) > len(outer):
+                loop = loops.pop()
+                if loop["kind"] in UNBOUNDED and loop["sleeps"] and not loop["bounded"]:
+                    yield "unbounded"
+                yield from close(loop, loops)
+            continue
+        if words[:1] and words[0] in LOOPS:
+            kind, words = words[0], strip_prefixes(words[1:])
+            if kind == "for":
+                cstyle = words == []
+                kind, words = ("cfor" if cstyle else "for"), []
+            loops.append(new_loop(kind, bounded or counted(words)))
+            loops[-1]["header"] = kind == "cfor"
+        yield from check(words, seg_cwd, bounded, loops)
     while len(loops) > len(outer):
         yield from close(loops.pop(), loops)
 

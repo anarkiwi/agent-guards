@@ -170,11 +170,9 @@ def test_codex_apply_patch_not_a_commit(repo, monkeypatch, capsys):
         'cd "$REPO" && cd sub && git commit -m t',
     ],
 )
-def test_commit_in_an_expanded_directory_denied(repo, command, monkeypatch, capsys):
-    stage(repo, "good.py", GOOD_PY)
-    detail = reason(run(bash(command, repo), monkeypatch, capsys))
-    assert "named by a shell expansion" in detail
-    assert "Use a literal path" in detail
+def test_commit_in_an_expanded_directory_left_to_the_git_hook(repo, command, monkeypatch, capsys):
+    stage(repo, "bad.py", BAD_PY)
+    assert run(bash(command, repo), monkeypatch, capsys) == ""
 
 
 def test_absolute_cd_after_an_expansion_is_checked(repo, monkeypatch, capsys):
@@ -183,15 +181,12 @@ def test_absolute_cd_after_an_expansion_is_checked(repo, monkeypatch, capsys):
         run(bash(f'cd "$X" && cd {repo} && git commit -m t', repo), monkeypatch, capsys)
     )
     assert "Fix: black bad.py" in detail
-    assert "shell expansion" not in detail
 
 
-def test_unknown_and_unformatted_commits_both_reported(repo, monkeypatch, capsys):
+def test_known_commit_reported_beside_an_unknown_one(repo, monkeypatch, capsys):
     stage(repo, "bad.py", BAD_PY)
-    command = 'git commit -m a && git -C "$OTHER" commit -m b'
-    detail = reason(run(bash(command, repo), monkeypatch, capsys))
-    assert "Fix: black bad.py" in detail
-    assert "git -C $OTHER commit -m b" in detail
+    command = 'git -C "$OTHER" status && git commit -m a'
+    assert "Fix: black bad.py" in reason(run(bash(command, repo), monkeypatch, capsys))
 
 
 def test_expanded_directory_without_a_commit_allowed(repo, monkeypatch, capsys):

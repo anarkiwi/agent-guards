@@ -127,10 +127,25 @@ def test_installed_layout_and_modes(tree):
             "opencode/AGENTS.md",
         )
     }
-    assert set(files) == guards | share | {render.PR_WAIT, render.KNOWN_HOSTS}
-    assert all(files[f] == 0o755 for f in guards | {render.PR_WAIT, render.KNOWN_HOSTS})
+    executables = guards | {render.PR_WAIT, render.KNOWN_HOSTS, render.PRE_COMMIT}
+    assert f"{render.GUARD_DIR}/pre_commit.py" in guards
+    assert set(files) == executables | share
+    assert all(files[f] == 0o755 for f in executables)
     assert all(files[f] == 0o644 for f in share)
     assert read(tree, SHARE / "opencode" / "policy.json") == read(ROOT, "policy.json")
+
+
+def test_git_hook_shim_runs_the_installed_pre_commit(tree):
+    shim = read(tree, render.PRE_COMMIT)
+    assert shim.startswith("#!/bin/sh\n")
+    assert 'exec /usr/bin/python3 /usr/local/lib/agent-guards/pre_commit.py "$@"' in shim
+    assert render.GIT_HOOKS == "usr/local/lib/agent-guards/git-hooks"
+
+
+def test_policy_runs_the_bypass_guard_on_every_shell_call():
+    shell = [g for g in policy()["events"]["PreToolUse"] if g["class"] == "shell"]
+    assert "hook_bypass_guard" in shell[0]["guards"]
+    assert all("pre_commit" not in g["guards"] for g in policy()["events"]["PreToolUse"])
 
 
 def fake_root(tmp_path, mutate=None):

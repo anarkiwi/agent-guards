@@ -352,6 +352,204 @@ def test_strict_commands_lose_the_cwd_after_an_expansion(tmp_path):
     assert all(cwd is not None for cwd, _ in commits.commands(event))
 
 
-def test_committed_reports_a_commit_in_an_unknown_directory(tmp_path):
-    event = bash('git -C "$REPO" commit -m t', tmp_path)
-    assert list(commits.committed(event)) == [(None, "git -C $REPO commit -m t")]
+def test_committed_skips_a_commit_in_an_unknown_directory(tmp_path):
+    assert not list(commits.committed(bash('git -C "$REPO" commit -m t', tmp_path)))
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ("cd r\ngit commit -m t", [["cd", "r"], ["git", "commit", "-m", "t"]]),
+        ("a\n\n  b\n", [["a"], ["b"]]),
+        ('echo "x\ny"\nz', [["echo", "x\ny"], ["z"]]),
+        ("a # note\nb", [["a"], ["b"]]),
+        ("a \\\n  b\nc", [["a", "b"], ["c"]]),
+        ("a);b", [["a"], ["b"]]),
+        ("a 2>&1 |& b", [["a", "2", ">&", "1"], ["b"]]),
+        ("cat <<EOF > f\ngit commit -n\nEOF\nls", [["cat", "<<", "EOF", ">", "f"], ["ls"]]),
+        ("cat <<-'E'\n\tdon't\n\tE\nls", [["cat", "<<", "-E"], ["ls"]]),
+    ],
+)
+def test_segments_split_on_newlines_and_drop_heredoc_bodies(command, expected):
+    assert list(commits.segments(command)) == expected
+
+
+def test_segments_keep_heredoc_bodies_on_request():
+    command = "bash <<EOF\ngit commit -n\nEOF"
+    assert list(commits.segments(command, heredocs=True)) == [
+        ["bash", "<<", "EOF"],
+        ["git", "commit", "-n"],
+        ["EOF"],
+    ]
+
+
+@pytest.mark.parametrize(
+    "segment, argv, wrappers, chdir, assignments",
+    [
+        (["git", "commit"], ["git", "commit"], [], [], []),
+        (["A=1", "B=2", "git"], ["git"], [], [], ["A=1", "B=2"]),
+        (["env", "-i", "-u", "X", "Y=1", "git"], ["git"], ["env"], [], ["Y=1"]),
+        (["env", "-C", "/r", "git"], ["git"], ["env"], ["/r"], []),
+        (["env", "--chdir=/r", "-C/s", "git"], ["git"], ["env"], ["/r", "/s"], []),
+        (["sudo", "-u", "root", "-D", "/r", "git"], ["git"], ["sudo"], ["/r"], []),
+        (["timeout", "-k", "5", "30", "git"], ["git"], ["timeout"], [], []),
+        (
+            ["nice", "-n", "5", "nohup", "setsid", "git"],
+            ["git"],
+            ["nice", "nohup", "setsid"],
+            [],
+            [],
+        ),
+        (["time", "-p", "stdbuf", "-oL", "git"], ["git"], ["time", "stdbuf"], [], []),
+        (["exec", "-a", "name", "/usr/bin/git"], ["/usr/bin/git"], ["exec"], [], []),
+        (["command", "-p", "--", "git"], ["git"], ["command"], [], []),
+        (["command", "-v", "git"], ["command", "-v", "git"], [], [], []),
+        (["if", "!", "git"], ["git"], [], [], []),
+        (["sudo"], [], ["sudo"], [], []),
+        (["xargs", "git"], ["xargs", "git"], [], [], []),
+    ],
+)
+def test_unwrap(segment, argv, wrappers, chdir, assignments):
+    assert commits.unwrap(segment) == (argv, wrappers, chdir, assignments)
+
+
+@pytest.mark.parametrize(
+    "command, repo",
+    [
+        ("VAR=x git commit -m t", "/w"),
+        ("env -C sub git commit", "/w/sub"),
+        ("sudo -u me timeout 9 git -C /r commit", "/r"),
+    ],
+)
+def test_parse_commit_through_wrappers(command, repo):
+    assert commits.parse_commit(next(commits.segments(command)), "/w") == (repo, False, [])
+
+
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        (
+            ["-m", "a", "-mb", "--message=c", "--message", "d"],
+            (False, [], False, ["a", "b", "c", "d"]),
+        ),
+        (["-anm", "x"], (True, [], True, ["x"])),
+        (["-mn"], (False, [], False, ["n"])),
+        (["--no-verify", "f.py"], (False, ["f.py"], True, [])),
+        (["-m"], (False, [], False, [""])),
+        (["--message"], (False, [], False, [""])),
+    ],
+)
+def test_commit_args(args, expected):
+    assert commits.commit_args(args) == expected
+
+
+@pytest.mark.parametrize(
+    "command, redirected",
+    [
+        ("git commit", False),
+        ("GIT_DIR=/x git commit", True),
+        ("env GIT_INDEX_FILE=/i git commit", True),
+        ("git --git-dir=/x commit", True),
+        ("git --work-tree /x commit", True),
+        ("GIT_TRACE=1 git commit", False),
+    ],
+)
+def test_git_invocation_reports_redirection(command, redirected):
+    found = commits.git_invocation(next(commits.segments(command)), "/w")
+    assert found[1] == ["commit"] and found[2] is redirected
+
+
+def test_commands_follow_pushd_and_popd(tmp_path):
+    event = bash(
+        "pushd /a && pwd && pushd -n /b && pushd b && pwd && popd && popd && pwd", tmp_path
+    )
+    assert list(commits.commands(event)) == [
+        ("/a", ["pwd"]),
+        ("/a/b", ["pwd"]),
+        (str(tmp_path), ["pwd"]),
+    ]
+
+
+def test_commands_lose_the_cwd_on_an_unknown_stack(tmp_path):
+    event = bash("popd; pwd; cd /a; pushd +1; pwd", tmp_path)
+    assert list(commits.commands(event, strict=True)) == [(None, ["pwd"]), (None, ["pwd"])]
+    assert list(commits.commands(event)) == [(str(tmp_path), ["pwd"]), ("/a", ["pwd"])]
+
+
+def test_commands_skip_cd_options(tmp_path):
+    assert list(commits.commands(bash("cd -P /a && pwd", tmp_path))) == [("/a", ["pwd"])]
+
+
+def test_committed_follows_newlines_and_wrappers(repo, tmp_path):
+    stage(repo, "m.py", INDEXED)
+    assert only(f"cd {repo}\nGIT_TRACE=0 nice git commit -m wip", tmp_path) == {"m.py": INDEXED}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git add m.py && git commit -m wip",
+        "git rm --cached m.py && git commit -m wip",
+        "git stash; git commit -m wip",
+        'git -C "$X" reset && git commit -m wip',
+        "GIT_INDEX_FILE=/tmp/i git commit -m wip",
+        "export GIT_DIR=/x\ngit commit -m wip",
+        "git --git-dir=.git commit -m wip",
+        "black m.py && git commit -am wip",
+        "sed -i s/a/b/ m.py; git commit -m wip m.py",
+        "bash -c 'git commit -m wip'",
+        "sh -c 'git commit -m wip'",
+        "eval git commit -m wip",
+        "echo m.py | xargs git commit -m wip",
+        "./commit.sh",
+    ],
+)
+def test_committed_leaves_unpredictable_commits_to_the_git_hook(repo, command):
+    stage(repo, "m.py", INDEXED)
+    assert not harvest(command, repo)
+
+
+def test_committed_predicts_only_the_first_of_two_commits(repo):
+    stage(repo, "m.py", INDEXED)
+    assert harvest("git commit -m a && git commit -m b", repo) == [
+        (os.path.realpath(repo), {"m.py": INDEXED})
+    ]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git status && git diff && git commit -m wip",
+        "echo hi && git commit -am wip",
+        "black m.py && git commit -m wip",
+    ],
+)
+def test_committed_still_predicts_after_harmless_commands(repo, command):
+    stage(repo, "m.py", INDEXED)
+    assert only(command, repo) == {"m.py": INDEXED}
+
+
+def test_committed_ignores_mutations_of_another_repo(repo, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init", "--quiet", "--initial-branch=main")
+    stage(repo, "m.py", INDEXED)
+    assert only(f"git -C {other} add -A && git commit -m wip", repo) == {"m.py": INDEXED}
+
+
+def test_toplevel_of_unknown_or_non_repo(tmp_path):
+    assert commits.toplevel(None) is None
+    assert commits.toplevel(str(tmp_path)) is None
+
+
+def test_judge_filters_then_explains():
+    contents = {"a.py": b"1", "b.txt": b"2"}
+    seen = []
+
+    def collect(selected):
+        seen.append(selected)
+        return list(selected)
+
+    assert commits.judge(contents, lambda p: p.endswith(".py"), collect, str) == "['a.py']"
+    assert seen == [{"a.py": b"1"}]
+    assert commits.judge(contents, lambda p: False, collect, str) is None
