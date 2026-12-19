@@ -1,0 +1,8 @@
+*
+!policy.json
+!guards/*.py
+!tools/pr_wait.py
+!adapters/opencode/guards.js
+!directives/
+!render/requirements.txt
+!render/render.py

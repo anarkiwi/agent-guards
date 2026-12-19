@@ -53,3 +53,60 @@ jobs:
       # The commit guard, run over the tracked tree: a stale comment anywhere in
       # the repo fails the job.
       - run: python3 guards/durable_comments.py $(git ls-files)
+
+  render:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: render
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y black
+      - run: pip install -r requirements-dev.txt
+      - run: black --check .
+      - run: pylint ./*.py
+      - run: pytest -n auto --cov=render --cov-fail-under=85
+      - run: pysayme check --behaviour
+
+  opencode:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: adapters/opencode
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: sudo apt-get update && sudo apt-get install -y black clang-format
+      - run: pip install pygments
+      - run: >-
+          node --test --experimental-test-coverage --test-coverage-lines=85
+          --test-coverage-include=guards.js guards.test.js
+        env:
+          AGENT_GUARDS_PYTHON: python3
+
+  hadolint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hadolint/hadolint-action@v3.5.0
+        with:
+          dockerfile: Dockerfile
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r render/requirements.txt
+      - run: docker build -t agent-guards:ci .
+      - run: render/check-image.sh agent-guards:ci

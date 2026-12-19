@@ -1,0 +1,41 @@
+{
+  "clients": {
+    "claude": {
+      "shell": "Bash",
+      "write": "Write|Edit|MultiEdit|NotebookEdit"
+    },
+    "codex": {
+      "shell": "Bash",
+      "write": "apply_patch"
+    },
+    "opencode": {
+      "shell": ["bash"],
+      "write": ["write", "edit"]
+    }
+  },
+  "events": {
+    "PreToolUse": [
+      {
+        "class": "write",
+        "guards": ["min_comments"]
+      },
+      {
+        "class": "shell",
+        "guards": [
+          "format_check",
+          "durable_comments",
+          "worktree_guard",
+          "docker_mount_guard",
+          "wait_guard"
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "timeout": 120,
+        "guards": ["worktree_prune"]
+      }
+    ]
+  }
+}

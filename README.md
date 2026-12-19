@@ -28,7 +28,20 @@ See [docs/guards.md](docs/guards.md).
 merges it, and exits with a code naming the outcome. See
 [docs/tools.md](docs/tools.md).
 
+## Image
+
+`ghcr.io/anarkiwi/agent-guards:<VERSION>` carries the guards, `pr-wait`, and
+each client's hook configuration and directives, rendered from
+[policy.json](policy.json) and [directives/AGENTS.md.j2](directives/AGENTS.md.j2)
+by `render/render.py`. A client consumes it with
+`FROM ghcr.io/anarkiwi/agent-guards:<VERSION> AS guards` and `COPY --from=guards`;
+opencode runs the guards through the plugin in `adapters/opencode/`. Merging a
+`VERSION` bump publishes a release. See [docs/clients.md](docs/clients.md).
+
 ## Test
 
     cd guards && pytest -n auto
     cd tools && pytest -n auto
+    cd render && pytest -n auto
+    cd adapters/opencode && node --test guards.test.js
+    docker build -t agent-guards:dev . && render/check-image.sh agent-guards:dev
