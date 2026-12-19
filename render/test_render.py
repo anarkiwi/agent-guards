@@ -127,15 +127,15 @@ def test_installed_layout_and_modes(tree):
             "opencode/AGENTS.md",
         )
     }
-    assert set(files) == guards | share | {render.PR_WAIT}
-    assert all(files[f] == 0o755 for f in guards | {render.PR_WAIT})
+    assert set(files) == guards | share | {render.PR_WAIT, render.KNOWN_HOSTS}
+    assert all(files[f] == 0o755 for f in guards | {render.PR_WAIT, render.KNOWN_HOSTS})
     assert all(files[f] == 0o644 for f in share)
     assert read(tree, SHARE / "opencode" / "policy.json") == read(ROOT, "policy.json")
 
 
 def fake_root(tmp_path, mutate=None):
     root = tmp_path / "root"
-    for sub in ("directives", "adapters", "tools"):
+    for sub in ("directives", "adapters", "tools", "fleet"):
         shutil.copytree(ROOT / sub, root / sub)
     (root / "guards").mkdir()
     for name in (
@@ -164,8 +164,11 @@ def test_helper_modules_install_and_tests_do_not(tmp_path):
     root = fake_root(tmp_path)
     out = tmp_path / "out"
     assert render.main([str(out), "--root", str(root)]) == 0
-    installed = sorted(p.name for p in (out / render.GUARD_DIR).iterdir())
+    installed = sorted(p.name for p in (out / render.GUARD_DIR).iterdir() if p.is_file())
     assert installed == ["extra_helper.py", "min_comments.py", "worktree_prune.py"]
+    assert (out / render.KNOWN_HOSTS).read_bytes() == (
+        ROOT / "fleet" / "known_hosts.py"
+    ).read_bytes()
 
 
 def test_clean_removes_stale_files(tmp_path):

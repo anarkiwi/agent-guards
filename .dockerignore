@@ -2,6 +2,7 @@
 !policy.json
 !guards/*.py
 !tools/pr_wait.py
+!fleet/known_hosts.py
 !adapters/opencode/guards.js
 !directives/
 !render/requirements.txt

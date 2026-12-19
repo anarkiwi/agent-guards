@@ -42,6 +42,22 @@ jobs:
       - run: pylint ./*.py
       - run: pytest -n auto --cov=pr_wait --cov-fail-under=85
 
+  fleet:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fleet
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install black pytest pytest-xdist pytest-cov pylint pyyaml pysayme
+      - run: black --check .
+      - run: pylint ./*.py
+      - run: pytest -n auto --cov=known_hosts --cov-fail-under=85
+      - run: pysayme check --behaviour
+
   comments:
     runs-on: ubuntu-latest
     steps:

@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 GUARD_DIR = "usr/local/lib/agent-guards"
 SHARE_DIR = "usr/local/share/agent-guards"
 PR_WAIT = "usr/local/bin/pr-wait"
+KNOWN_HOSTS = f"{GUARD_DIR}/fleet/known_hosts.py"
 INSTALLED_GUARDS = Path("/") / GUARD_DIR
 NOT_INSTALLED = {"conftest.py", "hooktest.py"}
 CLASSES = ("shell", "write")
@@ -108,6 +109,7 @@ def plan(root, policy_path):
     check(policy, {path.stem for path in sources})
     files = [(f"{GUARD_DIR}/{path.name}", 0o755, path.read_bytes()) for path in sources]
     files.append((PR_WAIT, 0o755, (root / "tools" / "pr_wait.py").read_bytes()))
+    files.append((KNOWN_HOSTS, 0o755, (root / "fleet" / "known_hosts.py").read_bytes()))
     for client in ("claude", "codex"):
         files.append((f"{SHARE_DIR}/{client}/hooks.json", 0o644, as_json(hooks(policy, client))))
     files.append((f"{SHARE_DIR}/opencode/policy.json", 0o644, policy_text))
