@@ -28,6 +28,10 @@ See [docs/guards.md](docs/guards.md).
 merges it, and exits with a code naming the outcome. See
 [docs/tools.md](docs/tools.md).
 
+`fleet/known_hosts.py` builds the read-only ssh known_hosts and ssh_config a
+client container trusts, from GitHub's keys and an ansible inventory. See
+[docs/fleet.md](docs/fleet.md).
+
 ## Image
 
 `ghcr.io/anarkiwi/agent-guards:<VERSION>` carries the guards, `pr-wait`, and
@@ -42,6 +46,7 @@ opencode runs the guards through the plugin in `adapters/opencode/`. Merging a
 
     cd guards && pytest -n auto
     cd tools && pytest -n auto
+    cd fleet && pytest -n auto
     cd render && pytest -n auto
     cd adapters/opencode && node --test guards.test.js
     docker build -t agent-guards:dev . && render/check-image.sh agent-guards:dev

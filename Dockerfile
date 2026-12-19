@@ -8,6 +8,7 @@ RUN pip install --no-cache-dir -r render/requirements.txt
 COPY policy.json ./
 COPY guards/ guards/
 COPY tools/pr_wait.py tools/
+COPY fleet/known_hosts.py fleet/
 COPY adapters/opencode/guards.js adapters/opencode/
 COPY directives/ directives/
 COPY render/render.py render/

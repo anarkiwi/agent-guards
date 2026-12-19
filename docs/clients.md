@@ -32,6 +32,7 @@ is exactly that tree on `scratch`):
 | --- | --- | --- |
 | `/usr/local/lib/agent-guards/<name>.py` | 0755 | every `guards/*.py` except tests, `conftest.py` and `hooktest.py`, so a shared module such as `commits.py` sits on the guards' `sys.path` |
 | `/usr/local/bin/pr-wait` | 0755 | `tools/pr_wait.py` |
+| `/usr/local/lib/agent-guards/fleet/known_hosts.py` | 0755 | `fleet/known_hosts.py`, run by each client's `run.sh` in its built image (see [fleet.md](fleet.md)) |
 | `/usr/local/share/agent-guards/claude/hooks.json` | 0644 | `{"hooks": ...}` for Claude Code's `settings.json` |
 | `/usr/local/share/agent-guards/claude/CLAUDE.md` | 0644 | directives |
 | `/usr/local/share/agent-guards/codex/hooks.json` | 0644 | Codex `hooks.json` |
@@ -86,7 +87,7 @@ needs. Pin the version; dependabot bumps it.
 
 ### claude
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.1.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.2.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
@@ -104,7 +105,7 @@ The `RUN` runs as root. The repo's `settings.json` then drops its `hooks` key, a
 
 ### codex
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.1.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.2.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
@@ -112,11 +113,12 @@ The `RUN` runs as root. The repo's `settings.json` then drops its `hooks` key, a
     COPY --from=guards --chown=${UID}:${GID} \
         /usr/local/share/agent-guards/codex/AGENTS.md "${HOME_DIR}/.codex/AGENTS.md"
 
-Codex reads hooks only with its hooks feature enabled in `config.toml`.
+`/etc/codex` is Codex's system layer, which it treats as managed, so these hooks
+run without the per-user `/hooks` trust review; the hooks feature is on by default.
 
 ### opencode
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.1.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.2.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
