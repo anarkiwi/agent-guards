@@ -130,3 +130,12 @@ def test_script_entrypoint(tmp_path):
         env={"PATH": "/usr/bin:/bin"},
     )
     assert missing in reason(proc.stdout)
+
+
+def test_codex_relative_source_resolved_against_call_cwd(scratch, monkeypatch, capsys):
+    payload = hooktest.codex_bash(
+        "docker run -v ./missing:/t img", scratch, workspace_roots=[str(scratch / "exists")]
+    )
+    assert f"  {scratch / 'missing'}\n" in reason(run(payload, monkeypatch, capsys))
+    present = hooktest.codex_bash("docker run -v ./exists:/t img", scratch)
+    assert run(present, monkeypatch, capsys) == ""

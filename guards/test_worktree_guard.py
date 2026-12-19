@@ -177,3 +177,24 @@ def test_unknown_repo_falls_back_to_session_rule(session, tmp_path, monkeypatch,
     assert run(bash("git -C missing worktree add ../x", session), monkeypatch, capsys) == ""
     detail = reason(run(bash("git -C missing worktree add ../../x", session), monkeypatch, capsys))
     assert f"inside the session's repo ({session})" in detail
+
+
+def test_codex_agent_project_dir_bounds_worktrees(session, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+    other = make_repo(tmp_path / "other")
+    monkeypatch.setenv("AGENT_PROJECT_DIR", str(session))
+    payload = hooktest.codex_bash("git worktree add ../x", session, workspace_roots=[str(other)])
+    assert f"inside the session's repo ({session})" in reason(run(payload, monkeypatch, capsys))
+    inside = hooktest.codex_bash("git worktree add .claude/worktrees/x", session)
+    assert run(inside, monkeypatch, capsys) == ""
+
+
+def test_codex_workspace_root_beats_call_cwd(session, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+    monkeypatch.setattr(worktree_guard, "SCRATCH", str(tmp_path))
+    other = make_repo(tmp_path / "other")
+    command = f"git -C {other} worktree add {session}/.claude/worktrees/x"
+    payload = hooktest.codex_bash(command, other, workspace_roots=[str(session)])
+    detail = reason(run(payload, monkeypatch, capsys))
+    assert f"inside the session's repo ({session})" in detail
+    assert f"place it under {other}/.claude/worktrees/<branch>" in detail

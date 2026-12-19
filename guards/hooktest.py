@@ -32,8 +32,46 @@ def repo_fixture(tmp_path, monkeypatch):
     return path
 
 
+@pytest.fixture(name="project_env", autouse=True)
+def project_env_fixture(monkeypatch):
+    """Clear the project directory variables, so the host session's never leak into a test."""
+    for name in ("CLAUDE_PROJECT_DIR", "AGENT_PROJECT_DIR"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def bash(command, cwd):
     return {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}
+
+
+def codex(tool_name, tool_input, cwd, **extra):
+    """A Codex CLI PreToolUse payload, with every field Codex sends."""
+    return {
+        "session_id": "0199a000-0000-7000-8000-000000000000",
+        "turn_id": "turn-1",
+        "transcript_path": str(cwd) + "/.codex/rollout.jsonl",
+        "cwd": str(cwd),
+        "hook_event_name": "PreToolUse",
+        "model": "gpt-5-codex",
+        "permission_mode": "default",
+        "tool_name": tool_name,
+        "tool_input": tool_input,
+        "tool_use_id": "call_1",
+        "workspace_roots": [str(cwd)],
+        "agent_id": "agent-1",
+        "agent_type": "default",
+        "parent_tool_use_id": None,
+        "workspace_cwd": str(cwd),
+        "tool_target_is_remote": False,
+        **extra,
+    }
+
+
+def codex_bash(command, cwd, **extra):
+    return codex("Bash", {"command": command}, cwd, **extra)
+
+
+def codex_patch(patch, cwd, **extra):
+    return codex("apply_patch", {"command": patch}, cwd, **extra)
 
 
 def drive(main, payload, monkeypatch, capsys):

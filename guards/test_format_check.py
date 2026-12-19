@@ -145,3 +145,16 @@ def test_end_to_end_subprocess(repo):
         check=True,
     )
     assert "bad.py" in reason(proc.stdout.strip())
+
+
+def test_codex_bash_commit_denied(repo, monkeypatch, capsys):
+    stage(repo, "bad.py", BAD_PY)
+    (repo / "sub").mkdir()
+    payload = hooktest.codex_bash("git commit -m wip", repo / "sub", workspace_roots=[str(repo)])
+    assert "bad.py: black would reformat it" in reason(run(payload, monkeypatch, capsys))
+
+
+def test_codex_apply_patch_not_a_commit(repo, monkeypatch, capsys):
+    stage(repo, "bad.py", BAD_PY)
+    payload = hooktest.codex_patch("*** Begin Patch\n*** Delete File: x\n*** End Patch", repo)
+    assert run(payload, monkeypatch, capsys) == ""

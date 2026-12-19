@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """PreToolUse guard denying fragile shell wait loops in a Bash command.
-Flags self-matching PID polls, GitHub polling, sleeping loops with no deadline and
-inotifywait on NFS, naming the sanctioned replacement for each. A token scanner,
+Flags self-matching PID polls, GitHub polling loops, sleeping loops with no deadline
+and inotifywait on NFS, naming the sanctioned replacement for each. A token scanner,
 not a shell interpreter: heuristic, and unparseable commands are allowed."""
 
 import itertools
@@ -16,6 +16,8 @@ SCRATCH = "/scratch"
 SEPARATOR_CHARS = frozenset("();&|")
 PREFIXES = frozenset({"!", "{", "}", "if", "then", "else", "elif", "do", "time", "fi"})
 LOOPS = frozenset({"while", "until", "for"})
+POLLING = frozenset({"while", "until", "cfor", "watch"})
+UNBOUNDED = frozenset({"while", "until", "cfor"})
 SHELLS = frozenset({"bash", "sh", "zsh"})
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z0-9_]+)\2")
@@ -59,14 +61,14 @@ MESSAGES = {
         "with the Bash tool's run_in_background and wait for the exit notification."
     ),
     "gh": (
-        "GitHub polling: looping over `gh pr`/`gh run`/`gh api`, or `gh pr checks --watch`, "
+        "GitHub polling: `gh pr`/`gh run`/`gh api` in a polling loop, or `gh pr checks --watch`, "
         "misses merge conflicts so it can wait forever, and duplicates other watchers. Run "
         "`pr-wait <PR> [--merge]` with run_in_background instead: its exit code says merged, "
         "conflict, failed checks or blocked, and it refuses a second watcher on the same PR."
     ),
     "unbounded": (
-        "Unbounded wait loop: a `while`/`until` loop that sleeps has no deadline. Bound it "
-        f"with {BOUNDED_POLL}; for a process use {PID_WAIT}; for a PR use `pr-wait <PR>`."
+        "Unbounded wait loop: a `while`/`until`/`for ((;;))` loop that sleeps has no deadline. "
+        f"Bound it with {BOUNDED_POLL}; for a process use {PID_WAIT}; for a PR use `pr-wait <PR>`."
     ),
     "inotify": (
         f"inotifywait under {{scratch}}: it is NFS, and inotify misses changes made from "
@@ -95,10 +97,11 @@ def counted(condition):
 
 
 def pieces(segment):
-    """Split a segment again on punctuation runs such as `);` that shlex keeps whole."""
-    for separator, group in itertools.groupby(segment, key=is_separator):
+    """Yield (words, following token) for a segment split again on punctuation runs like `);`."""
+    groups = [(sep, list(group)) for sep, group in itertools.groupby(segment, key=is_separator)]
+    for i, (separator, group) in enumerate(groups):
         if not separator:
-            yield list(group)
+            yield group, groups[i + 1][1][0] if i + 1 < len(groups) else None
 
 
 def is_separator(token):
@@ -171,25 +174,39 @@ def inotify_paths(args):
 
 
 def rule(name, args, cwd, in_loop):
-    """Return the violation key a non-recursive command breaks, else None."""
+    """Return (key, whether it needs a polling loop) for a non-recursive command, else None."""
     if name in ("pgrep", "pkill"):
         selfmatch = any(t == "--full" or short_flag(t, "f") for t in args)
-        return "pid" if in_loop and selfmatch else None
+        return ("pid", False) if in_loop and selfmatch else None
     if name == "ps":
-        return "pid" if in_loop else None
+        return ("pid", False) if in_loop else None
     if name == "gh":
         sub = args[skip_options(args, GH_VALUE_OPTS) :]
-        watching = sub[:2] == ["pr", "checks"] and "--watch" in sub
-        polling = in_loop and sub[:1] and sub[0] in GH_POLLED
-        return "gh" if watching or polling else None
+        if sub[:2] == ["pr", "checks"] and "--watch" in sub:
+            return "gh", False
+        return ("gh", True) if in_loop and sub[:1] and sub[0] in GH_POLLED else None
     if name == "inotifywait":
         paths = (commits.resolve(cwd, p) for p in inotify_paths(args))
-        return "inotify" if any(commits.contains(SCRATCH, p) for p in paths) else None
+        return ("inotify", False) if any(commits.contains(SCRATCH, p) for p in paths) else None
     return None
 
 
+def new_loop(kind, bounded):
+    return {"kind": kind, "bounded": bounded, "sleeps": False, "pending": [], "header": False}
+
+
+def close(loop, enclosing):
+    """Yield a closed loop's pending keys if it polls, else hand them to the enclosing loop."""
+    if loop["kind"] in POLLING or loop["sleeps"]:
+        yield from loop["pending"]
+    elif enclosing:
+        enclosing[-1]["pending"] += loop["pending"]
+
+
 def check(words, cwd, bounded, loops):
-    """Yield violation keys for one simple command run inside the open loops."""
+    """Yield violation keys for one simple command run inside the open loops.
+    A key that only a polling loop makes a violation waits in the innermost loop
+    until that loop closes and shows whether it polls."""
     words, wrapped = unwrap(words)
     if not words:
         return
@@ -204,12 +221,15 @@ def check(words, cwd, bounded, loops):
             yield from scan(script, cwd, bounded, loops)
     elif name == "watch":
         rest = args[skip_options(args, WATCH_VALUE_OPTS) :]
-        watched = {"kind": "watch", "bounded": True, "sleeps": False}
+        watched = new_loop("watch", True)
         yield from scan(" ".join(rest), cwd, bounded, loops + [watched])
+        yield from close(watched, loops)
     else:
-        key = rule(name, args, cwd, bool(loops))
-        if key:
-            yield key
+        found = rule(name, args, cwd, bool(loops))
+        if found and found[1]:
+            loops[-1]["pending"].append(found[0])
+        elif found:
+            yield found[0]
 
 
 def scan(command, cwd, bounded=False, outer=()):
@@ -218,18 +238,30 @@ def scan(command, cwd, bounded=False, outer=()):
     event = {"tool_name": "Bash", "cwd": cwd, "tool_input": {"command": command}}
     loops = list(outer)
     for seg_cwd, segment in commits.commands(event):
-        for piece in pieces(segment):
+        for piece, following in pieces(segment):
+            if len(loops) > len(outer) and loops[-1]["header"]:
+                if piece[0] != "do":
+                    loops[-1]["bounded"] = True
+                    continue
+                loops[-1]["header"] = False
             words = strip_prefixes(piece)
             if words[:1] == ["done"]:
                 if len(loops) > len(outer):
                     loop = loops.pop()
-                    if loop["kind"] != "for" and loop["sleeps"] and not loop["bounded"]:
+                    if loop["kind"] in UNBOUNDED and loop["sleeps"] and not loop["bounded"]:
                         yield "unbounded"
+                    yield from close(loop, loops)
                 continue
             if words[:1] and words[0] in LOOPS:
-                kind, words = words[0], [] if words[0] == "for" else strip_prefixes(words[1:])
-                loops.append({"kind": kind, "bounded": bounded or counted(words), "sleeps": False})
+                kind, words = words[0], strip_prefixes(words[1:])
+                if kind == "for":
+                    cstyle = words == [] and (following or "").startswith("((")
+                    kind, words = ("cfor" if cstyle else "for"), []
+                loops.append(new_loop(kind, bounded or counted(words)))
+                loops[-1]["header"] = kind == "cfor"
             yield from check(words, seg_cwd, bounded, loops)
+    while len(loops) > len(outer):
+        yield from close(loops.pop(), loops)
 
 
 def violations(event):

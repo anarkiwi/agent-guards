@@ -1,10 +1,11 @@
 #!/usr/bin/python3
-"""Shared parsing for the PreToolUse guards that inspect a `git commit`.
-Follows `cd`, `git -C` and `&&` chains through the Bash command, then returns
-the bytes each commit in it would record, so a guard sees the committed
-content rather than the worktree."""
+"""Shared hook payload parsing for the guards, for Claude Code and Codex payloads alike.
+Follows `cd`, `git -C` and `&&` chains through a Bash command to the bytes each
+`git commit` in it would record, parses Codex `apply_patch` text, and finds the
+session's project directory."""
 
 import json
+from collections import namedtuple
 import os
 import shlex
 import subprocess
@@ -31,6 +32,16 @@ COMMIT_VALUE_LONG = frozenset(
         "--pathspec-from-file",
     }
 )
+PROJECT_ENV = ("CLAUDE_PROJECT_DIR", "AGENT_PROJECT_DIR")
+PATCH_BEGIN, PATCH_END = "*** Begin Patch", "*** End Patch"
+PATCH_HEADERS = {
+    "*** Add File: ": "add",
+    "*** Delete File: ": "delete",
+    "*** Update File: ": "update",
+}
+PATCH_MOVE, PATCH_EOF, PATCH_ENV = "*** Move to: ", "*** End of File", "*** Environment ID:"
+
+PatchFile = namedtuple("PatchFile", "action path fragments")
 
 
 def resolve(base, path):
@@ -181,6 +192,79 @@ def contains(root, path):
     """Return whether path, symlinks resolved, lies within root."""
     root, path = os.path.realpath(root), os.path.realpath(path)
     return os.path.commonpath((root, path)) == root
+
+
+def project_dir(event):
+    """Return the session's project directory: env, then workspace_roots[0], cwd, getcwd."""
+    for name in PROJECT_ENV:
+        if os.environ.get(name):
+            return os.environ[name]
+    event = event if isinstance(event, dict) else {}
+    roots = event.get("workspace_roots")
+    if isinstance(roots, list) and roots and isinstance(roots[0], str) and roots[0]:
+        return roots[0]
+    cwd = event.get("cwd")
+    return cwd if isinstance(cwd, str) and cwd else os.getcwd()
+
+
+def _patch_header(line):
+    for prefix, action in PATCH_HEADERS.items():
+        if line.startswith(prefix):
+            return action, line[len(prefix) :].strip()
+    return None
+
+
+def _patch_body(action, lines):
+    """Return the new-side fragments of one file section, or None if it is malformed."""
+    if action == "delete":
+        return [] if not lines else None
+    if action == "add":
+        if any(not line.startswith("+") for line in lines):
+            return None
+        return ["".join(line[1:] + "\n" for line in lines)]
+    hunks = []
+    for line in lines:
+        if line.startswith("@@"):
+            hunks.append([])
+        elif line == PATCH_EOF:
+            continue
+        elif line[:1] in ("", " ", "-", "+"):
+            if not hunks:
+                hunks.append([])
+            if line[:1] != "-":
+                hunks[-1].append(line[1:])
+        else:
+            return None
+    return ["".join(line + "\n" for line in hunk) for hunk in hunks]
+
+
+def parse_patch(text):
+    """Return a PatchFile(action, path, fragments) per file of an apply_patch text, [] if malformed.
+    action is add, update or delete; path is the destination (the Move to path when
+    present); fragments hold the new file for add and each hunk's new side for update."""
+    lines = [line.rstrip("\r") for line in (text or "").strip().split("\n")]
+    if len(lines) < 2 or lines[0].strip() != PATCH_BEGIN or lines[-1].strip() != PATCH_END:
+        return []
+    sections = []
+    for line in lines[1:-1]:
+        header = _patch_header(line)
+        if header is not None:
+            sections.append([header[0], header[1], []])
+        elif line.startswith(PATCH_ENV):
+            continue
+        elif not sections:
+            return []
+        elif line.startswith(PATCH_MOVE) and sections[-1][0] == "update" and not sections[-1][2]:
+            sections[-1][1] = line[len(PATCH_MOVE) :].strip()
+        else:
+            sections[-1][2].append(line)
+    files = []
+    for action, path, body in sections:
+        fragments = _patch_body(action, body)
+        if fragments is None or not path:
+            return []
+        files.append(PatchFile(action, path, fragments))
+    return files
 
 
 def bash_command(event):

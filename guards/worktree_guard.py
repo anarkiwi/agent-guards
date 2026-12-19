@@ -79,9 +79,10 @@ def violations(event, root):
 
 def main():
     event = commits.payload()
-    project = os.environ.get("CLAUDE_PROJECT_DIR") or (event or {}).get("cwd")
-    root = project and main_root(project)
-    if not event or not root:
+    if not event:
+        return 0
+    root = main_root(commits.project_dir(event))
+    if not root:
         return 0
     found = list(violations(event, root))
     if found:

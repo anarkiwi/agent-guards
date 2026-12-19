@@ -9,7 +9,7 @@ import pytest
 
 import hooktest
 import wait_guard
-from hooktest import bash, reason
+from hooktest import bash, codex_bash, reason
 
 PID = "tail --pid=$PID -f /dev/null"
 PR_WAIT = "pr-wait <PR> [--merge]"
@@ -42,8 +42,14 @@ def bullets(detail):
         ("while ps aux | grep -q foo; do sleep 5; done", {"pid", "unbounded"}),
         ("while true; do gh pr view 5 --json state; sleep 30; done", {"gh", "unbounded"}),
         ("for i in $(seq 60); do gh pr checks 3 && break; sleep 30; done", {"gh"}),
-        ("for i in 1 2; do gh -R o/r run view 9; done", {"gh"}),
-        ("for i in 1 2; do gh --repo o/r api x; done", {"gh"}),
+        ("for i in 1 2; do gh -R o/r run view 9; sleep 5; done", {"gh"}),
+        ("for i in 1 2; do gh --repo o/r api x; sleep 5; done", {"gh"}),
+        ("for t in 1 2 3; do gh pr view 1 && break; sleep 30; done", {"gh"}),
+        ("for ((;;)); do gh pr view 1; sleep 30; done", {"gh", "unbounded"}),
+        ("for (( ; ; )); do sleep 1; done", {"unbounded"}),
+        ("for ((i=0; i<9; i++)); do gh api x; done", {"gh"}),
+        ("while true; do for r in a b; do gh api x; done; done", {"gh"}),
+        ("watch 'for r in a b; do gh api $r; done'", {"gh"}),
         ("gh pr checks 7 --watch", {"gh"}),
         ("gh -R o/r pr checks 7 --watch --interval 30", {"gh"}),
         ("watch -n 30 gh pr checks 7", {"gh"}),
@@ -110,6 +116,11 @@ def test_denied(scratch, command, rules, monkeypatch, capsys):
         "gh run watch 9 --exit-status",
         "for f in *.py; do black $f; done",
         "for i in 1 2 3; do sleep 1; done",
+        'for f in a.md b.md; do gh api "repos/o/r/contents/docs/$f" --jq .content; done',
+        "for r in x y; do gh api -X PATCH repos/o/$r -F a=b; done",
+        "for r in x y; do for p in 1 2; do gh pr view $p -R o/$r; done; done",
+        "for ((i=0; i<3; i++)); do sleep 1; done",
+        "gh pr view 1; for i in 1 2; do echo $i; done",
         "while read l; do echo $l; done < file",
         "pr-wait 5 --merge",
         "inotifywait /tmp/x",
@@ -172,3 +183,11 @@ def test_script_entrypoint(tmp_path):
         env={"PATH": "/usr/bin:/bin"},
     )
     assert PR_WAIT in reason(out)
+
+
+def test_codex_bash_payload(scratch, monkeypatch, capsys):
+    poll = codex_bash("while true; do gh pr view 1; sleep 5; done", scratch)
+    detail = reason(run(poll, monkeypatch, capsys))
+    assert "GitHub polling" in detail and "Unbounded wait loop" in detail
+    finite = codex_bash("for r in x y; do gh api -X PATCH repos/o/$r -F a=b; done", scratch)
+    assert run(finite, monkeypatch, capsys) == ""

@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+import commits
+
 TIMEOUT = 60
 REMOTE = "origin"
 FALLBACK_DEFAULT = "main"
@@ -229,9 +231,8 @@ def main():
         event = json.load(sys.stdin)
     except (ValueError, OSError, AttributeError):
         event = None
-    cwd = event.get("cwd") if isinstance(event, dict) else None
-    project = os.environ.get("CLAUDE_PROJECT_DIR") or cwd
-    if not project or not os.path.isdir(project):
+    project = commits.project_dir(event)
+    if not os.path.isdir(project):
         return 0
     try:
         report = prune(project)

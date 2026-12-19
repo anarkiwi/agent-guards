@@ -8,6 +8,8 @@ import json
 import sys
 import tokenize
 
+import commits
+
 PY_SUFFIXES = frozenset({"py", "pyi"})
 MAX_DESCRIPTION_LINES = 3
 
@@ -71,6 +73,11 @@ def added_texts(tool_name, tool_input):
             yield f"{path}#{i}", edit.get("new_string", "")
     elif tool_name == "NotebookEdit":
         yield tool_input.get("notebook_path", ""), tool_input.get("new_source", "")
+    elif tool_name == "apply_patch":
+        for patched in commits.parse_patch(tool_input.get("command", "")):
+            for i, fragment in enumerate(patched.fragments):
+                label = patched.path if patched.action == "add" else f"{patched.path}#{i}"
+                yield label, fragment
 
 
 def is_python(path):
