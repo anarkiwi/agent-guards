@@ -55,11 +55,10 @@ by shebang, so a client image needs `python3`, `python3-pygments`, `black` and
 - the docker socket sentence: claude and codex describe the bind-filtering
   proxy, opencode the plain socket,
 - how `pr-wait` is started: `run_in_background` for claude, in the background
-  otherwise,
-- opencode's extra section on algorithmic quality.
+  otherwise.
 
-`render/test_render.py` pins the claude render byte for byte to
-`render/fixtures/CLAUDE.md` and the claude hooks to
+Edit the directives here, never in a client repo. `render/test_render.py`
+pins the claude render byte for byte to `render/fixtures/CLAUDE.md` and the claude hooks to
 `render/fixtures/claude-settings-hooks.json`.
 
 ## opencode adapter
@@ -87,7 +86,7 @@ needs. Pin the version; dependabot bumps it.
 
 ### claude
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.2.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.3.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
@@ -105,7 +104,7 @@ The `RUN` runs as root. The repo's `settings.json` then drops its `hooks` key, a
 
 ### codex
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.2.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.3.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
@@ -118,7 +117,7 @@ run without the per-user `/hooks` trust review; the hooks feature is on by defau
 
 ### opencode
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.2.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.3.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait

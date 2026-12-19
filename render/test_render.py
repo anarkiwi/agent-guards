@@ -37,7 +37,7 @@ def test_claude_directives_match_the_claude_image(tree):
     assert (tree / SHARE / "claude" / "CLAUDE.md").read_bytes() == expected
 
 
-def test_opencode_directives_keep_openagent_wording(tree):
+def test_opencode_directives_keep_plain_docker_wording(tree):
     text = read(tree, SHARE / "opencode" / "AGENTS.md")
     assert OPENAGENT_EXTRA in text
     assert "    * prioritize compact, efficient and performant" in text
@@ -54,7 +54,7 @@ def test_codex_directives(tree):
     assert "CLAUDE.md" not in text
     assert PROXY in text
     assert "started in the background," in text
-    assert OPENAGENT_EXTRA not in text
+    assert OPENAGENT_EXTRA in text
 
 
 def test_directives_differ_only_where_the_clients_do(tree):
