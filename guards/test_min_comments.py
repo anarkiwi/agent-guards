@@ -173,3 +173,74 @@ def test_end_to_end_subprocess():
         check=True,
     )
     assert denied(proc.stdout.strip())
+
+
+def patch(*body):
+    return "\n".join(("*** Begin Patch",) + body + ("*** End Patch",))
+
+
+def run_patch(text, tmp_path, monkeypatch, capsys):
+    return run(hooktest.codex_patch(text, tmp_path), monkeypatch, capsys)
+
+
+def detail(out):
+    return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_patch_add_file_scanned_whole(tmp_path, monkeypatch, capsys):
+    out = run_patch(
+        patch("*** Add File: m.py", "+x = 1", "+# a", "+# b"), tmp_path, monkeypatch, capsys
+    )
+    assert "m.py line 2: 2 consecutive comment lines (2-3)" in detail(out)
+
+
+def test_patch_add_terse_file_allowed(tmp_path, monkeypatch, capsys):
+    text = patch("*** Add File: m.py", "+x = 1  # radius", "+", "+# note")
+    assert run_patch(text, tmp_path, monkeypatch, capsys) == ""
+
+
+def test_patch_update_hunks_scanned_separately(tmp_path, monkeypatch, capsys):
+    text = patch(
+        "*** Update File: m.py",
+        "@@ def f():",
+        "     x = 1",
+        "+    # a",
+        "@@ def g():",
+        "     y = 2",
+        "-    # old",
+        "+    # b",
+        "+    # c",
+    )
+    reason = detail(run_patch(text, tmp_path, monkeypatch, capsys))
+    assert "m.py#1 line 2: 2 consecutive comment lines" in reason
+    assert "m.py#0" not in reason
+
+
+def test_patch_update_new_side_includes_context(tmp_path, monkeypatch, capsys):
+    text = patch("*** Update File: m.py", "@@", " # kept", "+# added")
+    assert "m.py#0 line 1" in detail(run_patch(text, tmp_path, monkeypatch, capsys))
+
+
+def test_patch_removed_lines_ignored(tmp_path, monkeypatch, capsys):
+    text = patch("*** Update File: m.py", "@@", "-# a", "-# b", "+x = 1")
+    assert run_patch(text, tmp_path, monkeypatch, capsys) == ""
+
+
+def test_patch_move_uses_destination_suffix(tmp_path, monkeypatch, capsys):
+    hunk = ("@@", "+# a", "+# b")
+    to_py = patch("*** Update File: notes.txt", "*** Move to: m.py", *hunk)
+    assert "m.py#0" in detail(run_patch(to_py, tmp_path, monkeypatch, capsys))
+    to_txt = patch("*** Update File: m.py", "*** Move to: notes.txt", *hunk)
+    assert run_patch(to_txt, tmp_path, monkeypatch, capsys) == ""
+
+
+def test_patch_delete_and_non_python_allowed(tmp_path, monkeypatch, capsys):
+    text = patch("*** Delete File: m.py", "*** Add File: notes.md", "+# a", "+# b")
+    assert run_patch(text, tmp_path, monkeypatch, capsys) == ""
+
+
+def test_patch_malformed_allowed(tmp_path, monkeypatch, capsys):
+    unterminated = "*** Begin Patch\n*** Add File: m.py\n+# a\n+# b\n"
+    assert run_patch(unterminated, tmp_path, monkeypatch, capsys) == ""
+    bad_line = patch("*** Add File: m.py", "+# a", "# b")
+    assert run_patch(bad_line, tmp_path, monkeypatch, capsys) == ""

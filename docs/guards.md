@@ -9,7 +9,31 @@ SessionStart hook that tidies merged branches before the session begins.
 Guards run on the system `python3`, pinned by shebang so a session's activated
 venv does not shadow it; `pygments`, their only third-party dependency, comes
 from apt as `python3-pygments`. `commits.py` is shared parsing imported by the
-`Bash` guards, so it is installed beside them under its module name.
+guards, so it is installed beside them under its module name.
+
+## Payloads
+
+The same guards serve Claude Code, OpenAI Codex CLI and opencode, and the
+`deny` output above works unchanged for each.
+
+| Field | Claude Code | Codex CLI |
+| --- | --- | --- |
+| shell call | `tool_name` `Bash`, `tool_input.command` | the same |
+| file edit | `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | `apply_patch`, patch text in `tool_input.command` |
+| `cwd` | session directory | the call's resolved working directory, which may be a subdirectory |
+| project | `CLAUDE_PROJECT_DIR` | `workspace_roots`; the launcher exports `AGENT_PROJECT_DIR` |
+
+Codex PreToolUse payloads also carry `session_id`, `turn_id`,
+`transcript_path`, `hook_event_name`, `model`, `permission_mode`,
+`tool_use_id` and optionally `agent_id`, `agent_type`, `parent_tool_use_id`,
+`workspace_cwd` and `tool_target_is_remote`; the guards ignore them. Its
+SessionStart payload carries `session_id`, `transcript_path`, `cwd`,
+`hook_event_name`, `model` and `source` (`startup`, `resume`, ...).
+
+The project directory, used by `worktree_guard.py` and `worktree_prune.py`, is
+the first of: `CLAUDE_PROJECT_DIR`, `AGENT_PROJECT_DIR`, the first entry of the
+payload's `workspace_roots`, the payload's `cwd`, the hook's own working
+directory.
 
 ## min_comments.py
 
@@ -26,6 +50,13 @@ Google- and NumPy-style sections (`Args`, `Returns`, `Raises`, `Parameters`,
 trailing comments and comments separated by a blank line are allowed). Malformed
 payloads or unparseable fragments fall through to *allow*. Non-Python paths are
 ignored; `.py`, `.pyi` and `.ipynb` cells are scanned.
+
+A Codex `apply_patch` is parsed with `commits.parse_patch()`: an `Add File`
+section is scanned as a whole new file, like `Write`; each hunk of an
+`Update File` section is scanned as its new side (context and added lines, in
+order), like an `Edit` `new_string`; the `Move to` path decides whether it is
+Python; `Delete File` adds nothing. A patch that does not parse is allowed,
+since Codex would reject it too.
 
 ## format_check.py
 
@@ -101,8 +132,8 @@ value (`-b`, `-B`, `--reason`) and honouring `--`. The target is resolved the
 way git would -- against the cwd after any `-C` -- then through `realpath`, so
 neither `..` nor a symlink escapes.
 
-The session repo is the one holding `CLAUDE_PROJECT_DIR` (the payload `cwd`
-when that is unset), and each repo is identified by its main worktree, so a
+The session repo is the one holding the [project directory](#payloads), and
+each repo is identified by its main worktree, so a
 session started in a linked worktree may still create siblings within the same
 repo. A command operating on the session repo, or on a directory that is not a
 repo, must place its worktree inside the session repo. A command operating on
@@ -148,12 +179,16 @@ Denies a hand-written wait that can hang, naming the replacement for each:
 | Pattern | Why | Replacement |
 | --- | --- | --- |
 | `pgrep -f`, `pkill -f` or any `ps` inside a loop | the pattern is also in the command line of the shell running the loop, so it matches itself | capture `$!`, then `tail --pid=$PID -f /dev/null` or `waitpid $PID`; or `run_in_background` |
-| `gh pr`, `gh run` or `gh api` inside a loop; `gh pr checks --watch` anywhere | misses merge conflicts, so it can wait forever, and multiplies watchers | `pr-wait <PR> [--merge]` (see [tools.md](tools.md)) |
-| a `while`/`until` loop that sleeps, not under `timeout` and not bounded by a numeric test (`-lt`, `-le`, `-gt`, `-ge`) | no deadline | `timeout <s> bash -c 'until <cond>; do sleep 5; done'` |
+| `gh pr`, `gh run` or `gh api` inside a polling loop; `gh pr checks --watch` anywhere | misses merge conflicts, so it can wait forever, and multiplies watchers | `pr-wait <PR> [--merge]` (see [tools.md](tools.md)) |
+| a `while`/`until` loop, or a `for ((...))` with an empty header, that sleeps, not under `timeout` and not bounded by a numeric test (`-lt`, `-le`, `-gt`, `-ge`) | no deadline | `timeout <s> bash -c 'until <cond>; do sleep 5; done'` |
 | `inotifywait` on a path under `/scratch` | NFS: inotify misses changes made from other hosts | a bounded poll |
 
 A loop is the text between `while`/`until`/`for` and its `done`, nested loops
-included; `watch <cmd>` counts as a loop around its command. Wrappers (`timeout`,
+included; `watch <cmd>` counts as a loop around its command. A polling loop is a
+`while`, `until`, `watch` or C-style `for ((...))` loop, or any `for` loop whose
+body sleeps; a `for` over a word list that does not sleep runs a finite batch,
+so `gh` inside it is allowed unless an enclosing loop polls. The `pgrep`/`ps`
+rule applies inside any loop, since the self-match does not depend on polling. Wrappers (`timeout`,
 `env`, `nice`, `nohup`, `setsid`, `stdbuf`, `sudo`, leading `VAR=value`) are
 skipped to find the real command, and `bash|sh|zsh -c SCRIPT` is scanned as a
 nested command, bounded when a `timeout` wraps it. Heredoc bodies are data and
@@ -165,8 +200,7 @@ command is allowed.
 Removes local branches, and the linked worktrees holding them, whose work is
 already merged upstream, so finished worktrees do not accumulate across
 sessions. Runs on SessionStart with the `startup` matcher, on the repo holding
-`CLAUDE_PROJECT_DIR` (the payload `cwd` when that is unset); outside a repo it
-exits silently.
+the [project directory](#payloads); outside a repo it exits silently.
 
 1. The default branch is the target of `origin/HEAD`, else `main`. With an
    `origin` remote it runs `git fetch --prune origin` and judges branches
@@ -198,7 +232,7 @@ goes to stdout, which Claude Code shows to the session as context.
 
 ## commits.py
 
-Shared parsing rather than a guard of its own: every `Bash` guard imports it.
+Shared parsing rather than a guard of its own: every guard imports it.
 `commands()` walks the command through `cd` and `&&` chains, yielding each
 simple command with the cwd it runs in, and `skip_git_options()` finds a git
 subcommand past `-C` and the other global options. On top of those it walks the `Bash` command through `cd`, `git -C` and `&&` chains, works
@@ -206,7 +240,11 @@ out which files each `git commit` in it would record — index content, or
 worktree content under `-a`/`--all` and a trailing pathspec — and returns them
 as bytes, along with the `deny` payload the guards emit, `deny_commits()` (the
 whole body of a guard over committed content), `bash_command()` and
-`contains()`. The image `COPY`s it to
+`contains()`. `project_dir(event)` returns the [project directory](#payloads),
+and `parse_patch(text)` returns a `PatchFile(action, path, fragments)` per file
+of an `apply_patch` text (`add`/`update`/`delete`; `path` is the `Move to`
+destination when present; `fragments` is the new file for `add` and each hunk's
+new side for `update`), or `[]` when the patch is malformed. The image `COPY`s it to
 `/usr/local/bin/commits.py`, beside the guards and keeping its module name: that
 directory is the script directory, so it is on `sys.path` when a guard runs.
 

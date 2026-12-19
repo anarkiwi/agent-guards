@@ -1,6 +1,7 @@
 """Tests for the worktree_prune SessionStart hook, over real repos and a bare origin."""
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -308,9 +309,11 @@ def test_payload_cwd_used_without_project_dir(world, monkeypatch, capsys):
     assert "feat: removed" in result.out
 
 
-def test_no_project_silent(monkeypatch, capsys):
-    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    assert run(monkeypatch, capsys, "{}").out == ""
+def test_no_project_falls_back_to_process_cwd(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    result = run(monkeypatch, capsys, "{}")
+    assert result.out == "" and result.err == ""
 
 
 def test_git_timeout_reported_as_failure(monkeypatch):
@@ -374,3 +377,31 @@ def test_script_entrypoint(world):
     assert proc.returncode == 0
     assert "feat: removed" in proc.stdout and "[1/1] feat" in proc.stderr
     assert not path.exists()
+
+
+def codex_start(cwd, **extra):
+    return json.dumps(
+        {
+            "session_id": "0199a000-0000-7000-8000-000000000000",
+            "transcript_path": f"{cwd}/.codex/rollout.jsonl",
+            "cwd": str(cwd),
+            "hook_event_name": "SessionStart",
+            "model": "gpt-5-codex",
+            "source": "startup",
+            **extra,
+        }
+    )
+
+
+def test_codex_session_start_uses_agent_project_dir(world, tmp_path, monkeypatch, capsys):
+    path = merged_worktree(world, "feat")
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+    monkeypatch.setenv("AGENT_PROJECT_DIR", str(world.session))
+    result = run(monkeypatch, capsys, codex_start(tmp_path))
+    assert "feat: removed" in result.out and not path.exists()
+
+
+def test_codex_session_start_uses_payload_cwd(world, monkeypatch, capsys):
+    merged_worktree(world, "feat")
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+    assert "feat: removed" in run(monkeypatch, capsys, codex_start(world.session)).out

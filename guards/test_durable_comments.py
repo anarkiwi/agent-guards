@@ -258,3 +258,11 @@ def test_end_to_end_subprocess(repo):
         check=True,
     )
     assert "m.py:1: a date" in reason(proc.stdout.strip())
+
+
+def test_codex_bash_commit_denied(repo, monkeypatch, capsys):
+    stage(repo, "dated.py", DATED_COMMENT)
+    out = run(hooktest.codex_bash("git commit -m wip", repo), monkeypatch, capsys)
+    assert "dated.py" in reason(out) and "a date" in reason(out)
+    stage(repo, "dated.py", CLEAN_COMMENT)
+    assert run(hooktest.codex_bash("git commit -m wip", repo), monkeypatch, capsys) == ""

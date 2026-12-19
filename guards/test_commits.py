@@ -252,3 +252,76 @@ def test_deny_carries_the_reason_in_a_pretooluse_denial():
         "permissionDecision": "deny",
         "permissionDecisionReason": "because",
     }
+
+
+def test_project_dir_order(tmp_path, monkeypatch):
+    event = {"workspace_roots": ["/roots/a", "/roots/b"], "cwd": "/call/cwd"}
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", "/claude")
+    monkeypatch.setenv("AGENT_PROJECT_DIR", "/agent")
+    assert commits.project_dir(event) == "/claude"
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+    assert commits.project_dir(event) == "/agent"
+    monkeypatch.setenv("AGENT_PROJECT_DIR", "")
+    assert commits.project_dir(event) == "/roots/a"
+    assert commits.project_dir({**event, "workspace_roots": []}) == "/call/cwd"
+    assert commits.project_dir({"workspace_roots": [None], "cwd": "/c"}) == "/c"
+    assert commits.project_dir({"workspace_roots": "/not/a/list"}) == str(tmp_path)
+    assert commits.project_dir(None) == str(tmp_path)
+    assert commits.project_dir([1, 2]) == str(tmp_path)
+
+
+PATCH = """*** Begin Patch
+*** Environment ID: env-1
+*** Add File: pkg/new.py
++import os
++
++print(os.sep)
+*** Delete File: pkg/gone.py
+*** Update File: pkg/old.py
+*** Move to: pkg/moved.py
+@@ def first():
+ keep = 1
+-removed = 2
++added = 3
+@@
+-x = 0
++y = 1
+ tail = 2
+*** End of File
+*** End Patch
+"""
+
+
+def test_parse_patch_sections():
+    assert commits.parse_patch(PATCH) == [
+        ("add", "pkg/new.py", ["import os\n\nprint(os.sep)\n"]),
+        ("delete", "pkg/gone.py", []),
+        ("update", "pkg/moved.py", ["keep = 1\nadded = 3\n", "y = 1\ntail = 2\n"]),
+    ]
+
+
+def test_parse_patch_update_without_hunk_header():
+    patch = "*** Begin Patch\n*** Update File: a.py\n a\n+b\n*** End Patch"
+    assert commits.parse_patch(patch) == [("update", "a.py", ["a\nb\n"])]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        None,
+        "",
+        "*** Begin Patch",
+        "+x\n*** End Patch",
+        "*** Begin Patch\n*** Add File: a.py\n+x\n",
+        "*** Begin Patch\n+orphan\n*** End Patch",
+        "*** Begin Patch\n*** Add File: a.py\nno plus\n*** End Patch",
+        "*** Begin Patch\n*** Delete File: a.py\n+x\n*** End Patch",
+        "*** Begin Patch\n*** Update File: a.py\n@@\n?bad\n*** End Patch",
+        "*** Begin Patch\n*** Update File: a.py\n@@\n+x\n*** Move to: b.py\n*** End Patch",
+        "*** Begin Patch\n*** Add File: \n+x\n*** End Patch",
+        "*** Begin Patch\n*** Frobnicate File: a.py\n*** End Patch",
+    ],
+)
+def test_parse_patch_malformed_is_empty(patch):
+    assert not commits.parse_patch(patch)
