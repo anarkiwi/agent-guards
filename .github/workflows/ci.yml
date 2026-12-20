@@ -25,7 +25,7 @@ jobs:
           pytest -n auto --cov=min_comments --cov=format_check --cov=commits
           --cov=durable_comments --cov=worktree_guard --cov=worktree_prune
           --cov=docker_mount_guard --cov=wait_guard --cov=pre_commit
-          --cov=hook_bypass_guard --cov-fail-under=85
+          --cov=hook_bypass_guard --cov=waiters --cov-fail-under=85
       - run: pysayme check --behaviour
 
   tools:
@@ -41,7 +41,9 @@ jobs:
       - run: pip install black pytest pytest-xdist pytest-cov pylint
       - run: black --check .
       - run: pylint ./*.py
-      - run: pytest -n auto --cov=pr_wait --cov-fail-under=85
+      - run: >-
+          pytest -n auto --cov=pr_wait --cov=agent_wait --cov=mine_commands
+          --cov-fail-under=85
 
   fleet:
     runs-on: ubuntu-latest

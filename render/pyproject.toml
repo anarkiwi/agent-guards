@@ -10,3 +10,6 @@ disable = ["missing-function-docstring", "missing-module-docstring"]
 [tool.pysayme]
 roots = ["."]
 dists = ["jinja2"]
+
+[tool.pylint.main]
+init-hook = "import sys; sys.path.append('../guards')"

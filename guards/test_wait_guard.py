@@ -1,7 +1,8 @@
-"""Tests for the wait_guard PreToolUse guard."""
+"""Tests for the wait_guard PreToolUse guard, many generated from the waiter registry."""
 
 import io
 import json
+import re
 import subprocess
 import sys
 
@@ -9,11 +10,34 @@ import pytest
 
 import hooktest
 import wait_guard
+import waiters
 from hooktest import bash, codex_bash, reason
 
-PID = "tail --pid=$PID -f /dev/null"
-PR_WAIT = "pr-wait <PR> [--merge]"
+REG = waiters.load()
 BOUNDED = "timeout <seconds> bash -c 'until <cond>; do sleep 5; done'"
+INVOCATIONS = {name: re.sub(r"<[^>]+>", "x", w["usage"]) for name, w in REG.waiters.items()}
+
+
+def pattern(*command):
+    """The key of the first registry pattern whose command is command."""
+    for name, waiter in REG.waiters.items():
+        for i, entry in enumerate(waiter["replaces"]):
+            if entry["command"] == list(command):
+                return f"{name}:{i}"
+    raise KeyError(command)
+
+
+def poll(*command):
+    return f"poll:{REG.probe(list(command))}"
+
+
+def slept(*command):
+    return f"sleep:{REG.probe(list(command))}"
+
+
+PGREP, PKILL, PS = pattern("pgrep"), pattern("pkill"), pattern("ps")
+WATCH, PR_WATCH, MERGE = pattern("watch"), pattern("gh", "pr"), pattern("gh", "pr", "merge")
+RUN_WATCH = pattern("gh", "run", "watch")
 
 
 @pytest.fixture(name="scratch")
@@ -28,76 +52,139 @@ def run(payload, monkeypatch, capsys):
     return hooktest.drive(wait_guard.main, payload, monkeypatch, capsys)
 
 
+def keys(command, cwd="/work"):
+    return set(wait_guard.violations(bash(command, cwd)))
+
+
+def claude(command, cwd, background=None):
+    tool_input = {"command": command, "description": "d"}
+    if background is not None:
+        tool_input["run_in_background"] = background
+    return {
+        "session_id": "s",
+        "transcript_path": "/home/u/.claude/projects/p/s.jsonl",
+        "cwd": str(cwd),
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": tool_input,
+        "tool_use_id": "toolu_1",
+    }
+
+
 def bullets(detail):
     return [line for line in detail.splitlines() if line.startswith("- ")]
 
 
+REAL = [
+    (
+        "cd /scratch/x/xumer && gh pr merge 38 --squash --delete-branch 2>&1 | tail -1; "
+        "git worktree remove --force .claude/worktrees/resetretry 2>/dev/null",
+        {MERGE, "hidden:gh pr merge|tail"},
+    ),
+    (
+        "git worktree remove .claude/worktrees/rel-087 && git branch -D rel-087 >/dev/null; "
+        "timeout 900 gh run watch 50552866495 --exit-status >/dev/null && echo release",
+        {RUN_WATCH},
+    ),
+    (
+        "timeout 1800 gh run watch 50550566484 -R anarkiwi/agent-guards --exit-status "
+        '>/dev/null 2>&1; echo "release exit=$?"',
+        {RUN_WATCH},
+    ),
+    (
+        "sleep 60; curl -s https://pypi.org/pypi/awhbitahl/0.8.7/json | head -c 300; echo; "
+        "curl -s https://pypi.org/simple/awhbitahl/ | grep -o 'awhbitahl-0.8.7[^\"<#]*'",
+        {slept("curl")},
+    ),
+    (
+        "git status --short | head -3; git log --oneline -2; "
+        "git push -q origin synth-findings 2>&1 | tail -1; git ls-remote origin synth-findings",
+        {"hidden:git push|tail"},
+    ),
+]
+
+
+@pytest.mark.parametrize("command,expected", REAL)
+def test_real_hand_rolled_waits(command, expected, monkeypatch, capsys):
+    assert keys(command) == expected
+    detail = reason(run(bash(command, "/work"), monkeypatch, capsys))
+    assert len(bullets(detail)) == len(expected)
+    assert "agent-wait" in detail
+
+
 @pytest.mark.parametrize(
-    "command,rules",
+    "command,expected",
     [
-        ("until ! pgrep -f train.py; do sleep 10; done", {"pid", "unbounded"}),
-        ("while pgrep --full x >/dev/null; do :; done", {"pid"}),
-        ("while pgrep -af x; do :; done", {"pid"}),
-        ("for i in 1 2; do pkill -f x; done", {"pid"}),
-        ("while ps aux | grep -q foo; do sleep 5; done", {"pid", "unbounded"}),
-        ("while true; do gh pr view 5 --json state; sleep 30; done", {"gh", "unbounded"}),
-        ("for i in $(seq 60); do gh pr checks 3 && break; sleep 30; done", {"gh"}),
-        ("for i in 1 2; do gh -R o/r run view 9; sleep 5; done", {"gh"}),
-        ("for i in 1 2; do gh --repo o/r api x; sleep 5; done", {"gh"}),
-        ("for t in 1 2 3; do gh pr view 1 && break; sleep 30; done", {"gh"}),
-        ("for ((;;)); do gh pr view 1; sleep 30; done", {"gh", "unbounded"}),
+        ("until ! pgrep -f train.py; do sleep 10; done", {PGREP, "unbounded"}),
+        ("while pgrep --full x >/dev/null; do :; done", {PGREP}),
+        ("while pgrep -af x; do :; done", {PGREP}),
+        ("for i in 1 2; do pkill -f x; done", {PKILL}),
+        ("while ps aux | grep -q foo; do sleep 5; done", {PS, "unbounded"}),
+        (
+            "while true; do gh pr view 5 --json state; sleep 30; done",
+            {poll("gh", "pr"), "unbounded"},
+        ),
+        ("for i in $(seq 60); do gh pr checks 3 && break; sleep 30; done", {poll("gh", "pr")}),
+        ("for i in 1 2; do gh -R o/r run view 9; sleep 5; done", {poll("gh", "run")}),
+        ("for i in 1 2; do gh --repo o/r api x; sleep 5; done", {poll("gh", "api")}),
+        ("for t in 1 2 3; do gh pr view 1 && break; sleep 30; done", {poll("gh", "pr")}),
+        ("for ((;;)); do gh pr view 1; sleep 30; done", {poll("gh", "pr"), "unbounded"}),
         ("for (( ; ; )); do sleep 1; done", {"unbounded"}),
-        ("for ((i=0; i<9; i++)); do gh api x; done", {"gh"}),
-        ("while true; do for r in a b; do gh api x; done; done", {"gh"}),
-        ("watch 'for r in a b; do gh api $r; done'", {"gh"}),
-        ("gh pr checks 7 --watch", {"gh"}),
-        ("gh -R o/r pr checks 7 --watch --interval 30", {"gh"}),
-        ("watch -n 30 gh pr checks 7", {"gh"}),
-        ("watch --interval=5 -d 'pgrep -f x'", {"pid"}),
+        ("for ((i=0; i<9; i++)); do gh api x; done", {poll("gh", "api")}),
+        ("while true; do for r in a b; do gh api x; done; done", {poll("gh", "api")}),
+        ("watch 'for r in a b; do gh api $r; done'", {WATCH, poll("gh", "api")}),
+        ("gh pr checks 7 --watch", {PR_WATCH}),
+        ("gh -R o/r pr checks 7 --watch --interval 30", {PR_WATCH}),
+        ("watch -n 30 gh pr checks 7", {WATCH, poll("gh", "pr")}),
+        ("watch --interval=5 -d 'pgrep -f x'", {WATCH, PGREP}),
+        ("watch -n 5 ls", {WATCH}),
         ("until [ -f out ]; do sleep 5; done", {"unbounded"}),
         ("while true\ndo\n  sleep 5\ndone > log 2>&1", {"unbounded"}),
         ("while :; do timeout 5 sleep 1; done", {"unbounded"}),
         ("while true; do # wait\n  sleep 5\ndone", {"unbounded"}),
-        ("gh pr checks 7 \\\n  --watch", {"gh"}),
+        ("gh pr checks 7 \\\n  --watch", {PR_WATCH}),
+        ("gh run view 9 --watch", {pattern("gh")}),
+        ("gh run watch 9 --exit-status", {RUN_WATCH}),
         ("while true; do for i in 1 2; do sleep 1; done; done", {"unbounded"}),
         ("for i in 1 2; do while true; do sleep 1; done; done", {"unbounded"}),
-        ("for i in 1 2; do while true; do gh pr view 1; done; done", {"gh"}),
-        ("bash -c 'while pgrep -f x; do sleep 1; done'", {"pid", "unbounded"}),
+        ("for i in 1 2; do while true; do gh pr view 1; done; done", {poll("gh", "pr")}),
+        ("bash -c 'while pgrep -f x; do sleep 1; done'", {PGREP, "unbounded"}),
         ("sh -ec 'until test -f x; do sleep 1; done'", {"unbounded"}),
         ("while true; do bash -c 'sleep 1'; done", {"unbounded"}),
-        ("while true; do nohup env A=1 nice -n 5 ps aux; done", {"pid"}),
-        ("while true; do nice -- ps; done", {"pid"}),
-        ("while true; do X=1 sudo -u root setsid pgrep -f x; done", {"pid"}),
-        ("while true; do stdbuf -o L gh api x; done", {"gh"}),
+        ("while true; do nohup env A=1 nice -n 5 ps aux; done", {PS}),
+        ("while true; do nice -- ps; done", {PS}),
+        ("while true; do pgrep foo; done < /dev/null", {poll("pgrep")}),
+        ("while true; do X=1 sudo -u root setsid pgrep -f x; done", {PGREP}),
+        ("while true; do stdbuf -o L gh api x; done", {poll("gh", "api")}),
         ("if true; then while sleep 1; do :; done; fi", {"unbounded"}),
-        ("inotifywait -e close_write S/x/out", {"inotify"}),
-        ("cd S && inotifywait -t 5 --format=%w out", {"inotify"}),
         ("cat <<EOF\nlist\nEOF\nwhile true; do sleep 1; done", {"unbounded"}),
         ("cat <<-'X'\n\tdata\n\tX\nuntil [ -f a ]; do sleep 1; done", {"unbounded"}),
         ('until [ "$n" = 5 ]; do sleep 1; done', {"unbounded"}),
-        (
-            "until ! pgrep -f a; do gh pr view 1; inotifywait S/x; sleep 1; done",
-            {"pid", "gh", "unbounded", "inotify"},
-        ),
+        ("timeout 600 bash -c 'until curl -sf x; do sleep 15; done'", {poll("curl")}),
+        ("sleep 1m && docker manifest inspect ghcr.io/o/i:1", {slept("docker", "manifest")}),
+        ("sleep 15s; bash -c 'npm view x@1 version'", {slept("npm", "view")}),
+        ("sleep infinity; pgrep x", {slept("pgrep")}),
+        ("git push 2>&1 | tail -1", {"hidden:git push|tail"}),
+        ("git -C r push -q |& grep -v hint", {"hidden:git push|grep"}),
+        ("set -o pipefail; bash -c 'git push | tail -1'", set()),
+        ("set -o pipefail; set +o pipefail; git push | tail -1", {"hidden:git push|tail"}),
+        ("bash -c 'docker push i 2>&1 | tail -2'", {"hidden:docker push|tail"}),
+        ("uv publish 2>&1 | sed 1d", {"hidden:uv publish|sed"}),
     ],
 )
-def test_denied(scratch, command, rules, monkeypatch, capsys):
-    command = command.replace("S/", f"{scratch}/").replace("cd S", f"cd {scratch}")
-    detail = reason(run(bash(command, scratch.parent), monkeypatch, capsys))
-    lines = bullets(detail)
-    assert len(lines) == len(rules)
-    assert ("PID self-match" in detail) == ("pid" in rules)
-    assert ("GitHub polling" in detail) == ("gh" in rules)
-    assert ("Unbounded wait loop" in detail) == ("unbounded" in rules)
-    assert ("inotifywait under" in detail) == ("inotify" in rules)
-    if "pid" in rules:
-        assert PID in detail and "run_in_background" in detail
-    if "gh" in rules:
-        assert PR_WAIT in detail
-    if "unbounded" in rules or "inotify" in rules:
-        assert BOUNDED in detail
-    if "inotify" in rules:
-        assert f"under {scratch}:" in detail
+def test_denied(command, expected):
+    assert keys(command) == expected
+
+
+def test_scratch_inotify(scratch, tmp_path):
+    assert keys(f"inotifywait -e close_write {scratch}/x/out") == {"inotify"}
+    assert keys(f"cd {scratch} && inotifywait -t 5 --format=%w out") == {"inotify"}
+    assert keys("inotifywait out", scratch) == {"inotify"}
+    assert not keys("inotifywait out", tmp_path)
+    assert not keys(f"inotifywait -e modify --fromfile {scratch}/list")
+    nested = f"until ! pgrep -f a; do gh pr view 1; inotifywait {scratch}/x; sleep 1; done"
+    assert keys(nested) == {PGREP, poll("gh", "pr"), "unbounded", "inotify"}
 
 
 @pytest.mark.parametrize(
@@ -110,10 +197,30 @@ def test_denied(scratch, command, rules, monkeypatch, capsys):
         "sleep 5 & PID=$!; tail --pid=$PID -f /dev/null",
         "pgrep -f foo",
         "ps aux | grep foo",
-        "while true; do pgrep foo; done < /dev/null",
         "gh pr view 5",
         "gh pr checks 7",
-        "gh run watch 9 --exit-status",
+        "gh pr create --fill --base main",
+        "gh pr merge 5 --disable-auto",
+        "gh run view 9 --log-failed",
+        "gh run list --workflow release.yml --limit 1",
+        "git push -q",
+        "git push -q origin b && git ls-remote origin b",
+        "git status --short | head -3",
+        "git push 2>&1 | tee push.log",
+        "set -o pipefail; git push 2>&1 | tail -1",
+        "set -euo pipefail\ngit push 2>&1 | tail -1",
+        "bash -o pipefail -c 'git push 2>&1 | tail -1'",
+        "bash --norc -euo pipefail -c 'git push | tail -1'",
+        "sleep 2",
+        "sleep 30",
+        "sleep 30; echo done",
+        "sleep 5; curl -s https://pypi.org/simple/x/",
+        "sleep soon; curl x",
+        "curl -s https://pypi.org/pypi/x/json | head -c 300",
+        "curl -sf x; sleep 30",
+        "while read u; do curl -sO $u; done < urls",
+        "while IFS= read -r u; do gh pr view $u; done < prs",
+        "for u in a b; do curl -sO $u; done",
         "for f in *.py; do black $f; done",
         "for i in 1 2 3; do sleep 1; done",
         'for f in a.md b.md; do gh api "repos/o/r/contents/docs/$f" --jq .content; done',
@@ -123,15 +230,15 @@ def test_denied(scratch, command, rules, monkeypatch, capsys):
         "gh pr view 1; for i in 1 2; do echo $i; done",
         "while read l; do echo $l; done < file",
         "pr-wait 5 --merge",
+        "agent-wait pr 5 --merge",
         "inotifywait /tmp/x",
-        "inotifywait -e modify --fromfile S/list",
         "bash script.sh",
         "bash -c",
         "bash -x",
+        "bash -o",
         "timeout",
         "X=1",
         "done",
-        "watch -n 5 ls",
         "cat > a.sh <<'EOF'\nwhile true; do sleep 1; done\nEOF",
         "python3 - <<EOF\nwhile x:\n    gh pr view\nEOF\necho ok",
         "n=0; until [ $n -ge 5 ]; do n=$((n+1)); sleep 1; done",
@@ -140,24 +247,82 @@ def test_denied(scratch, command, rules, monkeypatch, capsys):
         "",
     ],
 )
-def test_allowed(scratch, command, monkeypatch, capsys):
-    command = command.replace("S/", f"{scratch}/")
-    assert run(bash(command, scratch.parent), monkeypatch, capsys) == ""
+def test_allowed(command):
+    assert not keys(command)
 
 
-def test_repeated_violation_listed_once(scratch, monkeypatch, capsys):
-    command = "while pgrep -f a; do sleep 1; done; until ps; do sleep 1; done"
-    detail = reason(run(bash(command, scratch), monkeypatch, capsys))
+@pytest.mark.parametrize(
+    "name,index", [(n, i) for n, w in REG.waiters.items() for i in range(len(w["replaces"]))]
+)
+def test_every_registry_pattern_denies(name, index, monkeypatch, capsys):
+    entry = REG.waiters[name]["replaces"][index]
+    command = " ".join(entry["command"] + entry.get("any_flag", [])[:1] + ["arg"])
+    if "loop" in entry:
+        command = f"while true; do {command}; done"
+    found = keys(command)
+    assert any(key.startswith(f"{name}:") for key in found)
+    detail = reason(run(bash(command, "/work"), monkeypatch, capsys))
+    assert REG.waiters[name]["usage"] in detail and entry["why"] in detail
+    for flag in entry.get("unless_flag", []):
+        assert not keys(f"{command} {flag}")
+
+
+@pytest.mark.parametrize("index", range(len(REG.waiting["probes"])))
+def test_every_probe_denies_polling_and_sleeping(index, monkeypatch, capsys):
+    probe = REG.waiting["probes"][index]
+    words = " ".join(probe["command"])
+    argv = probe["command"] + ["q"]
+    claimed = {key for key, _ in REG.replaced(argv)}
+    assert keys(f"while true; do {words} q; done") == (claimed or {f"poll:{index}"})
+    delay = f"sleep {REG.sleep_seconds}; {words} q"
+    assert keys(delay) == {f"sleep:{index}"}
+    detail = reason(run(bash(delay, "/work"), monkeypatch, capsys))
+    assert REG.waiters[probe["waiter"]]["usage"] in detail
+    assert not keys(f"sleep {REG.sleep_seconds / 2}; {words} q")
+    assert not keys(words + " q")
+
+
+@pytest.mark.parametrize("words", REG.waiting["state_changing"])
+def test_every_state_changing_command_piped_into_a_filter_denies(words, monkeypatch, capsys):
+    command = " ".join(words)
+    for sink in sorted(REG.filters):
+        assert f"hidden:{command}|{sink}" in keys(f"{command} x 2>&1 | {sink} -n 1")
+        assert f"hidden:{command}|{sink}" not in keys(f"set -o pipefail; {command} | {sink}")
+    detail = reason(run(bash(f"{command} | tail -1", "/work"), monkeypatch, capsys))
+    assert f"agent-wait cmd -- {command} ..." in detail
+
+
+@pytest.mark.parametrize("name", sorted(REG.waiters))
+def test_every_waiter_in_the_background_is_allowed(name, monkeypatch, capsys):
+    command = INVOCATIONS[name]
+    assert run(claude(command, "/work", background=True), monkeypatch, capsys) == ""
+    assert run(codex_bash(command, "/work"), monkeypatch, capsys) == ""
+    assert run(bash(command, "/work"), monkeypatch, capsys) == ""
+    detail = reason(run(claude(command, "/work"), monkeypatch, capsys))
+    assert "run_in_background" in detail
+    assert reason(run(claude(command, "/work", background=False), monkeypatch, capsys))
+
+
+def test_help_runs_in_the_foreground(monkeypatch, capsys):
+    assert run(claude("agent-wait --help", "/w"), monkeypatch, capsys) == ""
+    assert run(claude("pr-wait -h", "/w"), monkeypatch, capsys) == ""
+    assert run(claude("echo agent-wait", "/w"), monkeypatch, capsys) == ""
+
+
+def test_fixed_messages_name_their_replacements(scratch, monkeypatch, capsys):
+    detail = reason(run(bash("until [ -f a ]; do sleep 1; done", "/w"), monkeypatch, capsys))
+    assert BOUNDED in detail and REG.waiters["pid"]["usage"] in detail
+    detail = reason(run(bash(f"inotifywait {scratch}/x", "/w"), monkeypatch, capsys))
+    assert f"under {scratch}:" in detail and BOUNDED in detail
+
+
+def test_repeated_violation_listed_once(monkeypatch, capsys):
+    command = "while pgrep -f a; do sleep 1; done; until pgrep -f b; do sleep 1; done"
+    detail = reason(run(bash(command, "/w"), monkeypatch, capsys))
     assert len(bullets(detail)) == 2
     assert detail.count("PID self-match") == 1
 
 
-def test_relative_inotify_path_uses_cwd(scratch, tmp_path, monkeypatch, capsys):
-    assert reason(run(bash("inotifywait out", scratch), monkeypatch, capsys))
-    assert run(bash("inotifywait out", tmp_path), monkeypatch, capsys) == ""
-
-
-@pytest.mark.usefixtures("scratch")
 def test_non_bash_and_bad_payload_allowed(monkeypatch, capsys):
     payload = {"tool_name": "Write", "tool_input": {"command": "gh pr checks 1 --watch"}}
     assert run(payload, monkeypatch, capsys) == ""
@@ -182,12 +347,36 @@ def test_script_entrypoint(tmp_path):
         cwd=tmp_path,
         env={"PATH": "/usr/bin:/bin"},
     )
-    assert PR_WAIT in reason(out)
+    assert REG.waiters["pr"]["usage"] in reason(out)
 
 
-def test_codex_bash_payload(scratch, monkeypatch, capsys):
-    poll = codex_bash("while true; do gh pr view 1; sleep 5; done", scratch)
-    detail = reason(run(poll, monkeypatch, capsys))
+def test_policy_from_the_environment(tmp_path, monkeypatch, capsys):
+    policy = json.loads(waiters.policy_path().read_text(encoding="utf-8"))
+    policy["waiters"][0]["usage"] = "agent-wait pr <PR> --merge --custom"
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps(policy), encoding="utf-8")
+    monkeypatch.setenv(waiters.POLICY_ENV, str(path))
+    detail = reason(run(bash("gh pr merge 1", "/w"), monkeypatch, capsys))
+    assert "--merge --custom" in detail
+
+
+def test_codex_bash_payload(monkeypatch, capsys):
+    polled = codex_bash("while true; do gh pr view 1; sleep 5; done", "/w")
+    detail = reason(run(polled, monkeypatch, capsys))
     assert "GitHub polling" in detail and "Unbounded wait loop" in detail
-    finite = codex_bash("for r in x y; do gh api -X PATCH repos/o/$r -F a=b; done", scratch)
+    finite = codex_bash("for r in x y; do gh api -X PATCH repos/o/$r -F a=b; done", "/w")
     assert run(finite, monkeypatch, capsys) == ""
+
+
+def test_polling_only_pattern(tmp_path, monkeypatch):
+    policy = json.loads(waiters.policy_path().read_text(encoding="utf-8"))
+    entry = {"command": ["gh", "pr", "status"], "loop": "polling", "what": "w", "why": "polled"}
+    policy["waiters"][0]["replaces"].append(entry)
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps(policy), encoding="utf-8")
+    monkeypatch.setenv(waiters.POLICY_ENV, str(path))
+    key = f"pr:{len(policy['waiters'][0]['replaces']) - 1}"
+    assert keys("while true; do gh pr status; done") == {key}
+    assert keys("for x in a b; do gh pr status; done") == set()
+    assert keys("gh pr status") == set()
+    assert keys("while true; do for x in a; do gh pr status; done; done") == {key}

@@ -153,9 +153,9 @@ def lock_key(url):
     return f"{parts[-4]}-{parts[-3]}-{parts[-1]}"
 
 
-def acquire(key):
+def acquire(key, owner="pr-wait"):
     """Return the open lock file for key, or the pid string of the holder if held."""
-    directory = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "pr-wait")
+    directory = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", owner)
     os.makedirs(directory, exist_ok=True)
     handle = open(  # pylint: disable=consider-using-with
         os.path.join(directory, f"{key}.lock"), "a+", encoding="utf-8"
@@ -173,9 +173,9 @@ def acquire(key):
     return handle
 
 
-def parse_args(argv):
+def parse_args(argv, prog="pr-wait"):
     parser = argparse.ArgumentParser(
-        prog="pr-wait",
+        prog=prog,
         description="Wait for a GitHub PR to become mergeable, and optionally merge it.",
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -241,7 +241,11 @@ def watch(args, status, start):
 
 
 def main(argv=None):
-    args = parse_args(argv)
+    return run(parse_args(argv))
+
+
+def run(args):
+    """Wait for the PR args name, as main does once its arguments are parsed."""
     start = clock()
     try:
         status = view(args.pr, args.repo)

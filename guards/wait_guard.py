@@ -1,14 +1,17 @@
 #!/usr/bin/python3
-"""PreToolUse guard denying fragile shell wait loops in a Bash command.
-Flags self-matching PID polls, GitHub polling loops, sleeping loops with no deadline
-and inotifywait on NFS, naming the sanctioned replacement for each. A token scanner,
-not a shell interpreter: heuristic, and unparseable commands are allowed."""
+"""PreToolUse guard denying hand-rolled waits and verifications in a Bash command.
+Denies what policy.json's waiter registry says each waiter replaces, probes polled in
+a loop or run after a fixed sleep, state-changing commands piped into a filter that
+hides their exit code, unbounded sleeping loops and inotifywait on NFS, naming the
+replacement for each. A token scanner, not a shell interpreter: heuristic, and
+unparseable commands are allowed."""
 
-import json
 import os
+import re
 import sys
 
 import commits
+import waiters
 
 SCRATCH = "/scratch"
 PREFIXES = frozenset({"!", "{", "}", "if", "then", "else", "elif", "do", "time", "fi"})
@@ -18,8 +21,6 @@ UNBOUNDED = frozenset({"while", "until", "cfor"})
 SHELLS = frozenset({"bash", "sh", "zsh"})
 COUNTER_TESTS = frozenset({"-lt", "-le", "-gt", "-ge"})
 WATCH_VALUE_OPTS = frozenset({"-n", "--interval"})
-GH_VALUE_OPTS = frozenset({"-R", "--repo", "--hostname"})
-GH_POLLED = frozenset({"pr", "run", "api"})
 INOTIFY_VALUE_OPTS = frozenset(
     {
         "-e",
@@ -38,29 +39,45 @@ INOTIFY_VALUE_OPTS = frozenset(
     }
 )
 BOUNDED_POLL = "`timeout <seconds> bash -c 'until <cond>; do sleep 5; done'`"
-PID_WAIT = "`tail --pid=$PID -f /dev/null` or `waitpid $PID`"
-MESSAGES = {
-    "pid": (
-        "PID self-match: `pgrep -f`, `pkill -f` or `ps | grep` in a loop also matches the "
-        "shell running the loop, whose command line contains the pattern, so it never ends. "
-        f"Capture `PID=$!` when starting the process and wait with {PID_WAIT}, or start it "
-        "with the Bash tool's run_in_background and wait for the exit notification."
-    ),
-    "gh": (
-        "GitHub polling: `gh pr`/`gh run`/`gh api` in a polling loop, or `gh pr checks --watch`, "
-        "misses merge conflicts so it can wait forever, and duplicates other watchers. Run "
-        "`pr-wait <PR> [--merge]` with run_in_background instead: its exit code says merged, "
-        "conflict, failed checks or blocked, and it refuses a second watcher on the same PR."
-    ),
-    "unbounded": (
-        "Unbounded wait loop: a `while`/`until`/`for ((;;))` loop that sleeps has no deadline. "
-        f"Bound it with {BOUNDED_POLL}; for a process use {PID_WAIT}; for a PR use `pr-wait <PR>`."
-    ),
-    "inotify": (
-        f"inotifywait under {{scratch}}: it is NFS, and inotify misses changes made from "
-        f"other hosts. Use a bounded poll instead: {BOUNDED_POLL}."
-    ),
-}
+WAIT_TOOLS = frozenset({"agent-wait", "pr-wait"})
+HELP = frozenset({"-h", "--help"})
+SLEEP_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+SLEEP_ARG = re.compile(r"(\d+(?:\.\d*)?|\.\d+|inf(?:inity)?)([smhd]?)")
+
+
+def messages(registry):
+    """The deny text of each fixed rule, naming the registry's waiters."""
+    return {
+        "unbounded": (
+            "Unbounded wait loop: a `while`/`until`/`for ((;;))` loop that sleeps has no "
+            f"deadline. Bound it with {BOUNDED_POLL}; for a process use "
+            f"`{registry.waiters['pid']['usage']}`; for a PR use "
+            f"`{registry.waiters['pr']['usage']}`."
+        ),
+        "inotify": (
+            f"inotifywait under {SCRATCH}: it is NFS, and inotify misses changes made from "
+            f"other hosts. Use a bounded poll instead: {BOUNDED_POLL}."
+        ),
+        "foreground": (
+            "`agent-wait` and `pr-wait` block until what they watch finishes, so in the "
+            "foreground they stall the session and die at the tool's timeout. Set "
+            "run_in_background on this Bash call and act on the exit notification."
+        ),
+    }
+
+
+def describe(registry, key):
+    """The deny text for a violation key."""
+    kind, _, rest = key.partition(":")
+    if kind == "hidden":
+        words, _, sink = rest.partition("|")
+        return (
+            f"`{words}` piped into `{sink}` hides its exit code, so a failure reads as "
+            f"success. Run it unpiped, put `set -o pipefail;` first, or keep its whole output "
+            f"with `{registry.waiters['cmd']['usage'].replace('<command...>', words + ' ...')}`."
+        )
+    fixed = messages(registry)
+    return fixed[key] if key in fixed else registry.message(key)
 
 
 def counted(condition):
@@ -86,10 +103,6 @@ def skip_options(args, value_opts):
     return i
 
 
-def short_flag(token, char):
-    return token.startswith("-") and not token.startswith("--") and char in token[1:]
-
-
 def inotify_paths(args):
     i = 0
     while i < len(args):
@@ -102,22 +115,41 @@ def inotify_paths(args):
         i += 1
 
 
-def rule(name, args, cwd, in_loop):
-    """Return (key, whether it needs a polling loop) for a non-recursive command, else None."""
-    if name in ("pgrep", "pkill"):
-        selfmatch = any(t == "--full" or short_flag(t, "f") for t in args)
-        return ("pid", False) if in_loop and selfmatch else None
-    if name == "ps":
-        return ("pid", False) if in_loop else None
-    if name == "gh":
-        sub = args[skip_options(args, GH_VALUE_OPTS) :]
-        if sub[:2] == ["pr", "checks"] and "--watch" in sub:
-            return "gh", False
-        return ("gh", True) if in_loop and sub[:1] and sub[0] in GH_POLLED else None
-    if name == "inotifywait":
-        paths = (commits.resolve(cwd, p) for p in inotify_paths(args))
-        return ("inotify", False) if any(commits.contains(SCRATCH, p) for p in paths) else None
-    return None
+def sleep_seconds(args):
+    """Seconds a `sleep` call lasts, 0 when an argument is not a duration sleep accepts."""
+    total = 0.0
+    for arg in args:
+        match = SLEEP_ARG.fullmatch(arg)
+        if not match:
+            return 0.0
+        total += float(match.group(1)) * SLEEP_UNITS[match.group(2)]
+    return total
+
+
+def inotify_rule(args, cwd):
+    paths = (commits.resolve(cwd, p) for p in inotify_paths(args))
+    return any(commits.contains(SCRATCH, p) for p in paths)
+
+
+def rules(registry, words, cwd, loops, state):
+    """Yield (key, whether only a polling loop makes it a violation) for one command."""
+    name, args = os.path.basename(words[0]), words[1:]
+    matched = False
+    for key, pattern in registry.replaced(words):
+        loop = pattern.get("loop")
+        if loop == "polling" and loops:
+            matched = True
+            yield key, True
+        elif loop is None or (loop == "any" and loops):
+            matched = True
+            yield key, False
+    if name == "inotifywait" and inotify_rule(args, cwd):
+        yield "inotify", False
+    probe = None if matched else registry.probe(words)
+    if probe is not None and loops:
+        yield f"poll:{probe}", True
+    elif probe is not None and state["slept"]:
+        yield f"sleep:{probe}", False
 
 
 def new_loop(kind, bounded):
@@ -132,7 +164,7 @@ def close(loop, enclosing):
         enclosing[-1]["pending"] += loop["pending"]
 
 
-def check(words, cwd, bounded, loops):
+def check(words, cwd, bounded, loops, state):
     """Yield violation keys for one simple command run inside the open loops.
     A key that only a polling loop makes a violation waits in the innermost loop
     until that loop closes and shows whether it polls."""
@@ -142,28 +174,30 @@ def check(words, cwd, bounded, loops):
         return
     bounded = bounded or "timeout" in run.wrappers
     name, args = os.path.basename(words[0]), words[1:]
+    for key, polling in rules(state["registry"], words, cwd, loops, state):
+        if polling:
+            loops[-1]["pending"].append(key)
+        else:
+            yield key
     if name == "sleep":
         for loop in loops:
             loop["sleeps"] = True
+        if not loops and sleep_seconds(args) >= state["registry"].sleep_seconds:
+            state["slept"] = True
     elif name in SHELLS:
         script = commits.shell_script(args)
         if script is not None:
-            yield from scan(script, cwd, bounded, loops)
+            yield from scan(script, cwd, bounded, loops, state)
     elif name == "watch":
         rest = args[skip_options(args, WATCH_VALUE_OPTS) :]
         watched = new_loop("watch", True)
-        yield from scan(" ".join(rest), cwd, bounded, loops + [watched])
+        yield from scan(" ".join(rest), cwd, bounded, loops + [watched], state)
         yield from close(watched, loops)
-    else:
-        found = rule(name, args, cwd, bool(loops))
-        if found and found[1]:
-            loops[-1]["pending"].append(found[0])
-        elif found:
-            yield found[0]
 
 
-def scan(command, cwd, bounded=False, outer=()):
+def scan(command, cwd, bounded=False, outer=(), state=None):
     """Yield violation keys for a shell command string, given the loops around it."""
+    state = state if state is not None else {"registry": waiters.load(), "slept": False}
     event = {"tool_name": "Bash", "cwd": cwd, "tool_input": {"command": command}}
     loops = list(outer)
     for seg_cwd, piece in commits.commands(event):
@@ -185,26 +219,78 @@ def scan(command, cwd, bounded=False, outer=()):
             if kind == "for":
                 cstyle = words == []
                 kind, words = ("cfor" if cstyle else "for"), []
+            elif commits.unwrap(words).argv[:1] == ["read"]:
+                kind = "read"
             loops.append(new_loop(kind, bounded or counted(words)))
             loops[-1]["header"] = kind == "cfor"
-        yield from check(words, seg_cwd, bounded, loops)
+        yield from check(words, seg_cwd, bounded, loops, state)
     while len(loops) > len(outer):
         yield from close(loops.pop(), loops)
+
+
+def enables_pipefail(args, on=False):
+    """Whether pipefail is on after `set` or a shell takes args, given whether it was before."""
+    for flag, value in zip(args, args[1:]):
+        if value == "pipefail" and flag[:1] in "-+" and flag[1:2] != flag[:1] and flag[-1] == "o":
+            on = flag[0] == "-"
+    return on
+
+
+def hidden_exits(registry, command, pipefail=False):
+    """Yield a key for each state-changing command piped into a filter without pipefail."""
+    piped = None
+    for argv, separator in commits.chain(command):
+        words = strip_prefixes(commits.unwrap(argv).argv)
+        name = os.path.basename(words[0]) if words else ""
+        if name == "set":
+            pipefail = enables_pipefail(words[1:], pipefail)
+        elif name in SHELLS:
+            script = commits.shell_script(words[1:])
+            if script is not None:
+                yield from hidden_exits(registry, script, enables_pipefail(words[1:], pipefail))
+        if piped and name in registry.filters and not pipefail:
+            yield f"hidden:{' '.join(piped)}|{name}"
+        piped = registry.state_changing(words) if words and commits.is_pipe(separator) else None
+
+
+def claude_shaped(event):
+    """Whether a payload comes from Claude Code: a transcript, and none of Codex's turn ids."""
+    return "transcript_path" in event and "turn_id" not in event
+
+
+def foreground(event):
+    """Whether a Claude Bash call runs agent-wait or pr-wait outside run_in_background."""
+    tool_input = event.get("tool_input") or {}
+    if not claude_shaped(event) or tool_input.get("run_in_background"):
+        return False
+    for argv in commits.segments(tool_input.get("command", "")):
+        words = commits.unwrap(argv).argv
+        if words and os.path.basename(words[0]) in WAIT_TOOLS and not HELP & set(words):
+            return True
+    return False
 
 
 def violations(event):
     """Yield each distinct violation key in a Bash payload."""
     bash = commits.bash_command(event)
-    if bash is not None:
-        yield from dict.fromkeys(scan(bash[1], bash[0]))
+    if bash is None:
+        return
+    registry = waiters.load()
+    found = list(scan(bash[1], bash[0], state={"registry": registry, "slept": False}))
+    found += hidden_exits(registry, bash[1])
+    if foreground(event):
+        found.append("foreground")
+    yield from dict.fromkeys(found)
+
+
+def explain(found):
+    registry = waiters.load()
+    lines = "\n".join(f"- {describe(registry, key)}" for key in found)
+    return f"Blocked hand-rolled wait:\n{lines}"
 
 
 def main():
-    found = list(violations(commits.payload()))
-    if found:
-        lines = "\n".join(f"- {MESSAGES[key].format(scratch=SCRATCH)}" for key in found)
-        print(json.dumps(commits.deny(f"Blocked fragile wait:\n{lines}")))
-    return 0
+    return commits.deny_found(list(violations(commits.payload())), explain)
 
 
 if __name__ == "__main__":

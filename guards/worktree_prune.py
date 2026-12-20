@@ -199,8 +199,9 @@ def judge(repo, branch, reference, record, protected):
     return f"{branch}: {action}" + (f": {error}" if error else "")
 
 
-def prune(project):
-    """Run every step for the repo holding project; return the summary lines."""
+def prune(project, only=None):
+    """Run every step for the repo holding project, judging only the branches named in
+    only when it is given; return the summary lines."""
     records = worktrees(project)
     if not records:
         return []
@@ -217,7 +218,7 @@ def prune(project):
         progress(report[-1])
     protected = protected_worktrees(project, root, records)
     out = git(root, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/")[1]
-    branches = [b for b in out.splitlines() if b and b != default]
+    branches = [b for b in out.splitlines() if b and b != default and (only is None or b in only)]
     for i, branch in enumerate(branches, 1):
         line = judge(root, branch, reference, checkouts.get(branch), protected)
         progress(f"[{i}/{len(branches)}] {line}")

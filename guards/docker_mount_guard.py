@@ -3,7 +3,6 @@
 The Docker daemon creates a missing `-v` source as root on the shared filesystem;
 `--mount type=bind` fails instead, so only `-v`/`--volume` is checked."""
 
-import json
 import os
 import sys
 
@@ -115,22 +114,19 @@ def violations(event):
                 yield source
 
 
+def explain(found):
+    lines = "\n".join(f"  {source}" for source in found)
+    return (
+        "Blocked: a bind-mount source does not exist, so the Docker daemon "
+        f"would create it as root on the shared filesystem:\n{lines}\n"
+        "Create it first inside a gitignored directory of the repo you are "
+        f"working in (never a new directory elsewhere under {SCRATCH}), or use "
+        "`--mount type=bind,...`, which fails instead of creating it."
+    )
+
+
 def main():
-    found = list(dict.fromkeys(violations(commits.payload())))
-    if found:
-        lines = "\n".join(f"  {source}" for source in found)
-        print(
-            json.dumps(
-                commits.deny(
-                    "Blocked: a bind-mount source does not exist, so the Docker daemon "
-                    f"would create it as root on the shared filesystem:\n{lines}\n"
-                    "Create it first inside a gitignored directory of the repo you are "
-                    f"working in (never a new directory elsewhere under {SCRATCH}), or use "
-                    "`--mount type=bind,...`, which fails instead of creating it."
-                )
-            )
-        )
-    return 0
+    return commits.deny_found(list(dict.fromkeys(violations(commits.payload()))), explain)
 
 
 if __name__ == "__main__":

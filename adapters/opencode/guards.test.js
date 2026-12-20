@@ -94,7 +94,22 @@ test("worktree outside the session repo is denied", async () => {
 
 test("every shell guard in the policy runs, including wait_guard", async () => {
   await assert.rejects((await hook())(...call("bash", { command: "gh pr checks 7 --watch" })), {
-    message: /pr-wait/,
+    message: /agent-wait pr <PR> --merge/,
+  })
+})
+
+test("wait_guard denies from the waiter registry of the plugin's policy", async () => {
+  const dir = scratchDir("registry-")
+  const policy = JSON.parse(fs.readFileSync(POLICY, "utf8"))
+  policy.waiters.find((w) => w.name === "run").usage = "agent-wait run <id> --custom"
+  const file = path.join(dir, "policy.json")
+  fs.writeFileSync(file, JSON.stringify(policy))
+  await withEnv({ AGENT_GUARDS_POLICY: file }, async () => {
+    const run = await hook()
+    await assert.rejects(run(...call("bash", { command: "gh run watch 5" })), {
+      message: /agent-wait run <id> --custom/,
+    })
+    await run(...call("bash", { command: "agent-wait run 5" }))
   })
 })
 

@@ -40,7 +40,20 @@ must be passed to all sub-agents.
     * always keep the main checkout to date. after every merge refresh main.
     * never work in main. use git worktrees and branches always, and delete them locally and remotely when you're done (preferably enable delete-branch-after-merge on the repo).
     * commit and push to PRs, always watch PR status and fix broken tests and merge on green.
-    * wait for a PR with `pr-wait <PR> --merge` started with run_in_background, and act on its exit (conflict: rebase; failed checks: fix). wait for a process with `tail --pid=$PID -f /dev/null` or `waitpid $PID` on the PID you captured at launch. never poll `gh`, `pgrep -f` or `ps | grep` in a shell loop, and bound every other wait with `timeout`.
+    * merge a PR only through `agent-wait pr <PR> --merge` (see waiting and verifying), and act on its exit (conflict: rebase; failed checks: fix). it also removes the merged branch's worktree and local branch and refreshes main.
     * must have dependabot and CI tests. if the tests involve non-trivial software installs or configs, they must run in Docker and must be leverage multistage to reduce rebuild times for dependencies. 
     * if a public: must not include any copyrighted material, but you can can retrieve and cache for fixtures.
     * to keep persistent but untracked test artifacts, logs, etc put them in a gitignored directory in whichever repo you are in. do not create new non-repo directories outside of the repo you are working in.
+
+* waiting and verifying
+    * never hand-roll a wait or a check of external state: no `sleep` then a probe, no polling loops, no `gh ... --watch` or `gh run watch`, no `cmd | tail -1; check` chains. anything you wait on outside your own shell (a PR, a CI run, a published package, a process, a long command) goes through its waiter below, started with run_in_background, and you act on its exit code. waiters are bounded, refuse a second watcher on the same target, show progress and keep the whole output; `agent-wait --help` lists their exit codes. hooks deny the hand-rolled forms and name the waiter to use.
+    * never pipe a command that changes state (`git push`, `gh pr create`, a publish) into `head`, `tail`, `grep`, `sed` or `awk` unless `set -o pipefail` is in effect: the pipe hides its exit code.
+    * never poll `gh`, `pgrep -f` or `ps | grep` in a shell loop, and bound every other wait with `timeout`.
+
+| kind | invocation | waits for | replaces |
+| --- | --- | --- | --- |
+| pr | `agent-wait pr <PR> --merge` | a pull request's checks and mergeability; with --merge it merges, then removes the merged branch's worktree and local branch and fast-forwards the default branch | `gh pr merge`; `gh pr checks --watch`; sleeping or looping on `gh pr`, `gh api`, `git ls-remote`, `git fetch` |
+| run | `agent-wait run <run-id\|workflow@ref>` | a GitHub Actions run, by id or as the run of a workflow file for a branch or commit | `gh run watch`; `gh ... --watch`; sleeping or looping on `gh run`, `gh release` |
+| pkg | `agent-wait pkg <pypi\|npm\|ghcr> <name>==<version>` | a published package or image to resolve from its registry (ghcr as owner/image:tag) | sleeping or looping on `curl`, `wget`, `docker manifest`, `docker pull`, `skopeo`, `crane`, `pip index`, `pip download`, `pip install`, `pip3 index`, `pip3 install`, `npm view`, `npm info` |
+| pid | `agent-wait pid <PID>` | a process to exit, by the PID captured at launch | `pgrep -f` in a loop; `pkill -f` in a loop; `ps \| grep` in a loop; sleeping or looping on `pgrep`, `ps` |
+| cmd | `agent-wait cmd -- <command...>` | a long command, its stdout and stderr kept whole in a log in the repo's gitignored directory, the tail printed on exit | `watch` |

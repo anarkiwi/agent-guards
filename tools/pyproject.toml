@@ -7,3 +7,6 @@ max-line-length = 100
 [tool.pylint."messages control"]
 # Single-purpose tool + tests; per-helper docstrings add noise, not information.
 disable = ["missing-function-docstring", "missing-module-docstring"]
+
+[tool.pylint.main]
+init-hook = "import sys; sys.path.append('../guards')"
