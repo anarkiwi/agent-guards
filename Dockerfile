@@ -1,7 +1,7 @@
 # Image carrying the agent-guards tree at the absolute paths every client
 # installs it at; clients take it with COPY --from (see docs/clients.md). The
 # tree is the same on every platform, so it renders once on the build platform.
-FROM --platform=$BUILDPLATFORM python:3.12.16-slim AS render
+FROM --platform=$BUILDPLATFORM python:3.15.2-slim AS render
 WORKDIR /src
 COPY render/requirements.txt render/
 RUN pip install --no-cache-dir -r render/requirements.txt
