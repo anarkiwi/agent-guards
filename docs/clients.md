@@ -67,6 +67,9 @@ is exactly that tree on `scratch`):
 | --- | --- | --- |
 | `/usr/local/lib/agent-guards/<name>.py` | 0755 | every `guards/*.py` except tests, `conftest.py` and `hooktest.py`, so a shared module such as `commits.py` sits on the guards' `sys.path`; includes `pre_commit.py` |
 | `/usr/local/lib/agent-guards/git-hooks/pre-commit` | 0755 | shim running `/usr/bin/python3 /usr/local/lib/agent-guards/pre_commit.py "$@"`, in the directory `core.hooksPath` names |
+| `/usr/local/lib/agent-guards/git-hooks/pre-merge-commit` | 0755 | the same shim for `pre_merge_commit.py` |
+| `/usr/local/lib/agent-guards/git-hooks/reference-transaction` | 0755 | the same shim for `ref_transaction.py` |
+| `/usr/local/lib/agent-guards/git-wrapper` | 0755 | shim running `/usr/bin/python3 -I -S /usr/local/lib/agent-guards/git_wrapper.py /usr/local/lib/agent-guards/git-hooks "$@"`; clients link `/usr/local/bin/git` to it |
 | `/usr/local/lib/agent-guards/agent_wait.py`, `pr_wait.py` | 0755 | `tools/`, beside the guards whose modules (`waiters`, `worktree_prune`, `commits`) `agent_wait.py` imports |
 | `/usr/local/lib/agent-guards/policy.json` | 0644 | `policy.json`, the waiter registry `waiters.py` reads from beside itself |
 | `/usr/local/bin/agent-wait` | 0755 | shim running `/usr/bin/python3 /usr/local/lib/agent-guards/agent_wait.py "$@"` |
@@ -127,20 +130,35 @@ exports only `Guards`.
 ## Consuming the image
 
 Each client adds the `FROM` line before its own stages and copies what it
-needs. Pin the version; dependabot bumps it. Every client enables the
-[commit hook](guards.md#commit-hook) with this line, run as root after the
-`COPY` of `/usr/local/lib/agent-guards/`:
+needs. Pin the version; dependabot bumps it. Every client enables
+[commit enforcement](guards.md#commit-enforcement) with these lines, run as
+root after the `COPY` of `/usr/local/lib/agent-guards/`: the system
+`core.hooksPath` names the hooks, and the git wrapper goes ahead of
+`/usr/bin/git` on `PATH`:
 
-    RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks
+    RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks \
+        && ln -sf /usr/local/lib/agent-guards/git-wrapper /usr/local/bin/git \
+        && python3 -m compileall -q /usr/local/lib/agent-guards
+
+`/usr/local/bin` precedes `/usr/bin` on the default `PATH` of every client
+image; the wrapper execs `/usr/bin/git`, so the image's git package must stay
+at that path. `compileall` writes the bytecode the unprivileged user cannot, so
+the wrapper and hooks, which run on every git command and ref update, do not
+recompile their modules each time. `render/client-e2e.sh CLIENT_IMAGE
+GUARDS_IMAGE` installs a guards image into a client image with these lines and
+checks that the wrapper and hooks stop an unformatted `git commit -n` and a
+`core.hooksPath` override.
 
 ### claude
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.6.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.7.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/agent-wait /usr/local/bin/
     COPY --from=guards /usr/local/share/agent-guards/claude/ /usr/local/share/agent-guards/claude/
-    RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks
+    RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks \
+        && ln -sf /usr/local/lib/agent-guards/git-wrapper /usr/local/bin/git \
+        && python3 -m compileall -q /usr/local/lib/agent-guards
     COPY --from=guards --chown=${UID}:${GID} \
         /usr/local/share/agent-guards/claude/CLAUDE.md "${HOME_DIR}/.claude/CLAUDE.md"
     COPY settings.json /tmp/settings.json
@@ -154,12 +172,14 @@ The `RUN` runs as root. The repo's `settings.json` then drops its `hooks` key, a
 
 ### codex
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.6.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.7.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/agent-wait /usr/local/bin/
     COPY --from=guards /usr/local/share/agent-guards/codex/hooks.json /etc/codex/hooks.json
-    RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks
+    RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks \
+        && ln -sf /usr/local/lib/agent-guards/git-wrapper /usr/local/bin/git \
+        && python3 -m compileall -q /usr/local/lib/agent-guards
     COPY --from=guards --chown=${UID}:${GID} \
         /usr/local/share/agent-guards/codex/AGENTS.md "${HOME_DIR}/.codex/AGENTS.md"
 
@@ -168,11 +188,13 @@ run without the per-user `/hooks` trust review; the hooks feature is on by defau
 
 ### opencode
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.6.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.7.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/agent-wait /usr/local/bin/
-    RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks
+    RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks \
+        && ln -sf /usr/local/lib/agent-guards/git-wrapper /usr/local/bin/git \
+        && python3 -m compileall -q /usr/local/lib/agent-guards
     USER ${CONTAINER_USER}
     COPY --from=guards --chown=${UID}:${GID} \
         /usr/local/share/agent-guards/opencode/AGENTS.md "${HOME_DIR}/.config/opencode/AGENTS.md"

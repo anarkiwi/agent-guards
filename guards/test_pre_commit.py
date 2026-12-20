@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 import pre_commit
-from hooktest import git, stage
+import pre_merge_commit
+from hooktest import git, own_hook, shim, stage
 
 HERE = Path(__file__).resolve().parent
 BAD_PY = "def f( a ):\n  return  a\n"
@@ -17,22 +18,12 @@ DATED = "# added 2024-05-01\nx = 1\n"
 BLACK = "this commit would record unformatted files"
 
 
-def own_hook(repo, body):
-    path = repo / ".git" / "hooks" / "pre-commit"
-    path.parent.mkdir(exist_ok=True)
-    path.write_text(f"#!/bin/sh\n{body}\n")
-    path.chmod(0o755)
-    return path
-
-
 @pytest.fixture(name="hooked")
 def hooked_fixture(repo, tmp_path, monkeypatch):
     """The repo, with every git command run from here using the shim as its hooks path."""
     hooks = tmp_path / "git-hooks"
     hooks.mkdir()
-    shim = hooks / "pre-commit"
-    shim.write_text(f'#!/bin/sh\nexec {sys.executable} {HERE / "pre_commit.py"} "$@"\n')
-    shim.chmod(0o755)
+    shim(hooks / "pre-commit", f'exec {sys.executable} {HERE / "pre_commit.py"} "$@"')
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(hooks))
@@ -211,3 +202,38 @@ def test_real_commit_in_a_linked_worktree(hooked):
     proc = shell("git commit -q -m t", linked)
     assert proc.returncode == 0 and "own hook ran" in proc.stderr
     assert os.path.isdir(linked)
+
+
+def merged_side(repo):
+    """main and side both change base.py; side also adds unformatted work, merged unchanged."""
+    stage(repo, "base.py", GOOD_PY)
+    git(repo, "commit", "-qm", "base")
+    git(repo, "checkout", "-qb", "side")
+    stage(repo, "base.py", GOOD_PY + "\n\nY = 1\n")
+    stage(repo, "upstream.py", BAD_PY)
+    git(repo, "commit", "-qm", "side")
+    git(repo, "checkout", "-q", "main")
+    stage(repo, "base.py", "X = 0\n\n\n" + GOOD_PY)
+    git(repo, "commit", "-qm", "main")
+    shell("git merge -q --no-commit side", repo)
+
+
+def test_concluding_a_merge_skips_files_taken_from_merge_head(repo, monkeypatch, capsys):
+    merged_side(repo)
+    status, err = run_main(repo, monkeypatch, capsys)
+    assert status == 0, err
+    assert "1 staged file(s) pass" in err
+
+
+@pytest.mark.parametrize(
+    "action, status", [("merge side", 0), ("merge --no-ff -m x side", 0), ("pull", 1)]
+)
+def test_pre_merge_commit_names_merged_parents_from_reflog_action(
+    repo, monkeypatch, capsys, action, status
+):
+    merged_side(repo)
+    monkeypatch.setenv("GIT_REFLOG_ACTION", action)
+    monkeypatch.chdir(repo)
+    assert pre_merge_commit.main([]) == status
+    err = capsys.readouterr().err
+    assert ("agent-guards pre-merge-commit: 1 staged file(s) pass" in err) is (status == 0)

@@ -15,6 +15,12 @@ diff -r "$work/expected/usr" "$work/image/usr"
 (cd "$work/expected" && find usr -type f -printf '%m %p\n' | sort) > "$work/expected.modes"
 (cd "$work/image" && find usr -type f -printf '%m %p\n' | sort) > "$work/image.modes"
 diff "$work/expected.modes" "$work/image.modes"
-test -x "$work/image/usr/local/lib/agent-guards/git-hooks/pre-commit"
-test -x "$work/image/usr/local/lib/agent-guards/pre_commit.py"
+lib="$work/image/usr/local/lib/agent-guards"
+for hook in pre-commit pre-merge-commit reference-transaction; do
+    test -x "$lib/git-hooks/$hook"
+done
+for module in pre_commit pre_merge_commit ref_transaction git_wrapper commits; do
+    test -x "$lib/$module.py"
+done
+test -x "$lib/git-wrapper"
 echo "check-image: $image matches: $(wc -l < "$work/image.modes") files"

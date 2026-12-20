@@ -1,12 +1,14 @@
 #!/usr/bin/python3
 """PreToolUse guard denying a git worktree placed outside the repo it belongs to.
 A session repo worktree stays in the session repo's main worktree; another repo's
-stays in that repo's main worktree, under SCRATCH and outside the session repo.
-A session started outside any repo is unconstrained."""
+stays in that repo's main worktree, under SCRATCH (or, for a throwaway repo, the temp
+directory) and outside the session repo. A session started outside any repo is
+unconstrained."""
 
 import json
 import os
 import sys
+import tempfile
 
 import commits
 
@@ -52,8 +54,9 @@ def suggestion(root, other, target):
     """Return None if target is an allowed worktree path, else where it belongs."""
     if other is None or os.path.realpath(other) == os.path.realpath(root):
         return None if commits.contains(root, target) else f"under {root}/{SUGGEST}/<branch>"
-    if not commits.contains(SCRATCH, other):
-        return f"nowhere: {other} is not under {SCRATCH}"
+    temp = tempfile.gettempdir()
+    if not commits.contains(SCRATCH, other) and not commits.contains(temp, other):
+        return f"nowhere: {other} is not under {SCRATCH} or {temp}"
     if commits.contains(root, other):
         return f"nowhere: {other} is inside the session's repo"
     if commits.contains(other, target) and not commits.contains(root, target):

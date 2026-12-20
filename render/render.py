@@ -24,9 +24,18 @@ PR_WAIT = "usr/local/bin/pr-wait"
 AGENT_WAIT = "usr/local/bin/agent-wait"
 KNOWN_HOSTS = f"{GUARD_DIR}/fleet/known_hosts.py"
 GIT_HOOKS = f"{GUARD_DIR}/git-hooks"
-PRE_COMMIT = f"{GIT_HOOKS}/pre-commit"
 INSTALLED_GUARDS = Path("/") / GUARD_DIR
-PRE_COMMIT_SHIM = f'#!/bin/sh\nexec /usr/bin/python3 {INSTALLED_GUARDS}/pre_commit.py "$@"\n'
+# git hook name -> the module its shim runs.
+GIT_HOOK_MODULES = {
+    "pre-commit": "pre_commit.py",
+    "pre-merge-commit": "pre_merge_commit.py",
+    "reference-transaction": "ref_transaction.py",
+}
+GIT_WRAPPER = f"{GUARD_DIR}/git-wrapper"
+GIT_WRAPPER_SHIM = (
+    f"#!/bin/sh\nexec /usr/bin/python3 -I -S {INSTALLED_GUARDS}/git_wrapper.py "
+    f'/{GIT_HOOKS} "$@"\n'
+)
 AGENT_WAIT_SHIM = f'#!/bin/sh\nexec /usr/bin/python3 {INSTALLED_GUARDS}/agent_wait.py "$@"\n'
 TOOLS = ("pr_wait.py", "agent_wait.py")
 NOT_INSTALLED = {"conftest.py", "hooktest.py"}
@@ -110,6 +119,11 @@ def directives(template, client, registry):
     )
 
 
+def hook_shim(module):
+    """The git hook script running an installed guard module with the hook's arguments."""
+    return f'#!/bin/sh\nexec /usr/bin/python3 {INSTALLED_GUARDS}/{module} "$@"\n'
+
+
 def as_json(document):
     return json.dumps(document, indent=2) + "\n"
 
@@ -130,7 +144,9 @@ def plan(root, policy_path):
     files.append((PR_WAIT, 0o755, (root / "tools" / "pr_wait.py").read_bytes()))
     files.append((AGENT_WAIT, 0o755, AGENT_WAIT_SHIM))
     files.append((KNOWN_HOSTS, 0o755, (root / "fleet" / "known_hosts.py").read_bytes()))
-    files.append((PRE_COMMIT, 0o755, PRE_COMMIT_SHIM))
+    for hook, module in GIT_HOOK_MODULES.items():
+        files.append((f"{GIT_HOOKS}/{hook}", 0o755, hook_shim(module)))
+    files.append((GIT_WRAPPER, 0o755, GIT_WRAPPER_SHIM))
     for client in ("claude", "codex"):
         files.append((f"{SHARE_DIR}/{client}/hooks.json", 0o644, as_json(hooks(policy, client))))
     files.append((f"{SHARE_DIR}/opencode/policy.json", 0o644, policy_text))

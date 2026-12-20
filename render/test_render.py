@@ -129,9 +129,11 @@ def test_installed_layout_and_modes(tree):
     }
     tools = {f"{render.GUARD_DIR}/{name}" for name in ("pr_wait.py", "agent_wait.py")}
     executables = guards | tools | {render.PR_WAIT, render.AGENT_WAIT}
-    executables |= {render.KNOWN_HOSTS, render.PRE_COMMIT}
+    hooks = {f"{render.GIT_HOOKS}/{hook}" for hook in render.GIT_HOOK_MODULES}
+    executables |= {render.KNOWN_HOSTS, render.GIT_WRAPPER} | hooks
     share.add(f"{render.GUARD_DIR}/policy.json")
-    assert f"{render.GUARD_DIR}/pre_commit.py" in guards
+    for module in [*render.GIT_HOOK_MODULES.values(), "git_wrapper.py"]:
+        assert f"{render.GUARD_DIR}/{module}" in guards
     assert set(files) == executables | share
     assert all(files[f] == 0o755 for f in executables)
     assert all(files[f] == 0o644 for f in share)
@@ -140,11 +142,27 @@ def test_installed_layout_and_modes(tree):
     assert read(tree, render.PR_WAIT) == read(ROOT, "tools/pr_wait.py")
 
 
-def test_git_hook_shim_runs_the_installed_pre_commit(tree):
-    shim = read(tree, render.PRE_COMMIT)
+@pytest.mark.parametrize(
+    "hook, module",
+    [
+        ("pre-commit", "pre_commit.py"),
+        ("pre-merge-commit", "pre_merge_commit.py"),
+        ("reference-transaction", "ref_transaction.py"),
+    ],
+)
+def test_git_hook_shims_run_the_installed_modules(tree, hook, module):
+    shim = read(tree, f"{render.GIT_HOOKS}/{hook}")
     assert shim.startswith("#!/bin/sh\n")
-    assert 'exec /usr/bin/python3 /usr/local/lib/agent-guards/pre_commit.py "$@"' in shim
+    assert f'exec /usr/bin/python3 /usr/local/lib/agent-guards/{module} "$@"' in shim
     assert render.GIT_HOOKS == "usr/local/lib/agent-guards/git-hooks"
+
+
+def test_git_wrapper_shim_names_the_hooks_directory(tree):
+    shim = read(tree, render.GIT_WRAPPER)
+    assert shim == (
+        "#!/bin/sh\nexec /usr/bin/python3 -I -S /usr/local/lib/agent-guards/git_wrapper.py "
+        '/usr/local/lib/agent-guards/git-hooks "$@"\n'
+    )
 
 
 def test_agent_wait_shim_runs_the_installed_tool(tree):
@@ -208,6 +226,7 @@ def test_helper_modules_install_and_tests_do_not(tmp_path):
     assert installed == [
         "agent_wait.py",
         "extra_helper.py",
+        "git-wrapper",
         "min_comments.py",
         "policy.json",
         "pr_wait.py",

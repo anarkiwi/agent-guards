@@ -8,6 +8,14 @@ import sys
 
 import pytest
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+# git hook name -> the guard module its shim runs, as render.py installs them.
+HOOK_MODULES = {
+    "pre-commit": "pre_commit.py",
+    "pre-merge-commit": "pre_merge_commit.py",
+    "reference-transaction": "ref_transaction.py",
+}
+
 
 def git(repo, *args):
     subprocess.run(("git", "-C", str(repo)) + args, check=True, capture_output=True)
@@ -30,6 +38,45 @@ def repo_fixture(tmp_path, monkeypatch):
     git(path, "config", "user.email", "hook@example.invalid")
     git(path, "config", "user.name", "Hook Test")
     return path
+
+
+def shim(path, body):
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return path
+
+
+def own_hook(repo, body, name="pre-commit"):
+    """Install the repo's own hook, the one the agent-guards hooks chain to."""
+    path = repo / ".git" / "hooks" / name
+    path.parent.mkdir(exist_ok=True)
+    return shim(path, body)
+
+
+@pytest.fixture(name="stack")
+def stack_fixture(repo, tmp_path, monkeypatch):
+    """The repo, with git run as the client images run it: the wrapper first on PATH and
+    a system config naming the hooks directory, whose shims run this checkout's guards."""
+    hooks = tmp_path / "git-hooks"
+    hooks.mkdir()
+    for hook, module in HOOK_MODULES.items():
+        shim(hooks / hook, f'exec {sys.executable} {HERE}/{module} "$@"')
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    wrapper = f"{HERE}/git_wrapper.py"
+    shim(bin_dir / "git", f'exec {sys.executable} -I -S {wrapper} {hooks} "$@"')
+    system = tmp_path / "gitconfig-system"
+    system.write_text(f"[core]\n\thooksPath = {hooks}\n")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(system))
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return repo
+
+
+def sh(command, cwd, **kwargs):
+    """Run a shell command as the agent would; return the CompletedProcess (text)."""
+    return subprocess.run(
+        command, shell=True, cwd=cwd, capture_output=True, text=True, check=False, **kwargs
+    )
 
 
 @pytest.fixture(name="project_env", autouse=True)
