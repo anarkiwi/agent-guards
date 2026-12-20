@@ -39,12 +39,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install black pytest pytest-xdist pytest-cov pylint
+      - run: pip install black pytest pytest-xdist pytest-cov pylint pyyaml pysayme
       - run: black --check .
       - run: pylint ./*.py
       - run: >-
-          pytest -n auto --cov=pr_wait --cov=agent_wait --cov=mine_commands
-          --cov-fail-under=85
+          pytest -n auto --cov=pr_wait --cov=agent_wait --cov=gh_kinds --cov=watch_core
+          --cov=mine_commands --cov-fail-under=85
+      - run: pysayme check --behaviour
 
   fleet:
     runs-on: ubuntu-latest

@@ -39,8 +39,6 @@ INOTIFY_VALUE_OPTS = frozenset(
     }
 )
 BOUNDED_POLL = "`timeout <seconds> bash -c 'until <cond>; do sleep 5; done'`"
-WAIT_TOOLS = frozenset({"agent-wait", "pr-wait"})
-HELP = frozenset({"-h", "--help"})
 SLEEP_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 SLEEP_ARG = re.compile(r"(\d+(?:\.\d*)?|\.\d+|inf(?:inity)?)([smhd]?)")
 
@@ -58,6 +56,7 @@ def messages(registry):
             f"inotifywait under {SCRATCH}: it is NFS, and inotify misses changes made from "
             f"other hosts. Use a bounded poll instead: {BOUNDED_POLL}."
         ),
+        "watcher": registry.waiting["watchers"]["why"],
         "foreground": (
             "`agent-wait` and `pr-wait` block until what they watch finishes, so in the "
             "foreground they stall the session and die at the tool's timeout. Set "
@@ -136,16 +135,23 @@ def rules(registry, words, cwd, loops, state):
     name, args = os.path.basename(words[0]), words[1:]
     matched = False
     for key, pattern in registry.replaced(words):
-        loop = pattern.get("loop")
+        loop, group = pattern.get("loop"), pattern.get("with")
+        if group and not state["groups"].get(group):
+            continue
         if loop == "polling" and loops:
             matched = True
             yield key, True
-        elif loop is None or (loop == "any" and loops):
+            break
+        if loop is None or (loop == "any" and loops):
             matched = True
             yield key, False
+            break
     if name == "inotifywait" and inotify_rule(args, cwd):
         yield "inotify", False
     probe = None if matched else registry.probe(words)
+    if probe is not None:
+        concrete = registry.suggestion(probe, words)
+        probe = f"{probe}={concrete}" if concrete else str(probe)
     if probe is not None and loops:
         yield f"poll:{probe}", True
     elif probe is not None and state["slept"]:
@@ -195,9 +201,51 @@ def check(words, cwd, bounded, loops, state):
         yield from close(watched, loops)
 
 
+def calls(command):
+    """Every simple command a shell command string runs, unwrapped, `sh -c` scripts and
+    `watch` commands included."""
+    for argv in commits.segments(command):
+        words = strip_prefixes(commits.unwrap(argv).argv)
+        if not words:
+            continue
+        yield words
+        name = os.path.basename(words[0])
+        script = commits.shell_script(words[1:]) if name in SHELLS else None
+        if name == "watch":
+            script = " ".join(words[1 + skip_options(words[1:], WATCH_VALUE_OPTS) :])
+        if script:
+            yield from calls(script)
+
+
+def new_state(registry, command):
+    """The scan state of one call: the registry, whether a sleep came, and which `with`
+    groups of commands the whole call runs."""
+    run = list(calls(command))
+    groups = {
+        group: any(registry.in_group(group, argv) for argv in run) for group in waiters.GROUPS
+    }
+    return {"registry": registry, "slept": False, "groups": groups, "calls": run}
+
+
+def waits_on_waiter(registry, run):
+    """Whether a call waits on a waiter: it runs a PID wait, or a waiter around a command,
+    and names `agent-wait` or `pr-wait` other than as that waiter or `agent-wait list`."""
+    names = registry.waiting["watchers"]["commands"]
+    waiting, named = False, False
+    for argv in run:
+        is_waiter, skipped, waits = registry.watcher(argv)
+        if skipped:
+            continue
+        waits = waits or registry.in_group("pid_waits", argv)
+        waiting = waiting or waits
+        tokens = argv[1:] if is_waiter and waits else argv
+        named = named or any(n in token for token in tokens for n in names)
+    return waiting and named
+
+
 def scan(command, cwd, bounded=False, outer=(), state=None):
     """Yield violation keys for a shell command string, given the loops around it."""
-    state = state if state is not None else {"registry": waiters.load(), "slept": False}
+    state = state if state is not None else new_state(waiters.load(), command)
     event = {"tool_name": "Bash", "cwd": cwd, "tool_input": {"command": command}}
     loops = list(outer)
     for seg_cwd, piece in commits.commands(event):
@@ -263,9 +311,10 @@ def foreground(event):
     tool_input = event.get("tool_input") or {}
     if not claude_shaped(event) or tool_input.get("run_in_background"):
         return False
+    registry = waiters.load()
     for argv in commits.segments(tool_input.get("command", "")):
-        words = commits.unwrap(argv).argv
-        if words and os.path.basename(words[0]) in WAIT_TOOLS and not HELP & set(words):
+        is_waiter, skipped, _ = registry.watcher(commits.unwrap(argv).argv)
+        if is_waiter and not skipped:
             return True
     return False
 
@@ -276,7 +325,10 @@ def violations(event):
     if bash is None:
         return
     registry = waiters.load()
-    found = list(scan(bash[1], bash[0], state={"registry": registry, "slept": False}))
+    state = new_state(registry, bash[1])
+    found = list(scan(bash[1], bash[0], state=state))
+    if waits_on_waiter(registry, state["calls"]):
+        found.append("watcher")
     found += hidden_exits(registry, bash[1])
     if foreground(event):
         found.append("foreground")

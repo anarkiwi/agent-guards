@@ -53,7 +53,8 @@ def run(payload, monkeypatch, capsys):
 
 
 def keys(command, cwd="/work"):
-    return set(wait_guard.violations(bash(command, cwd)))
+    """Violation keys, a probe's concrete suggestion dropped (tested on its own)."""
+    return {key.partition("=")[0] for key in wait_guard.violations(bash(command, cwd))}
 
 
 def claude(command, cwd, background=None):
@@ -257,10 +258,14 @@ def test_allowed(command):
 def test_every_registry_pattern_denies(name, index, monkeypatch, capsys):
     entry = REG.waiters[name]["replaces"][index]
     command = " ".join(entry["command"] + entry.get("any_flag", [])[:1] + ["arg"])
+    if "with" in entry:
+        assert not {k for k in keys(command) if k.startswith(f"{name}:")}
+        example = " ".join(REG.waiting[entry["with"]][0]["command"])
+        command = f"P=$({command}); {example} --pid=$P"
     if "loop" in entry:
         command = f"while true; do {command}; done"
     found = keys(command)
-    assert any(key.startswith(f"{name}:") for key in found)
+    assert f"{name}:{index}" in found
     detail = reason(run(bash(command, "/work"), monkeypatch, capsys))
     assert REG.waiters[name]["usage"] in detail and entry["why"] in detail
     for flag in entry.get("unless_flag", []):
@@ -270,16 +275,15 @@ def test_every_registry_pattern_denies(name, index, monkeypatch, capsys):
 @pytest.mark.parametrize("index", range(len(REG.waiting["probes"])))
 def test_every_probe_denies_polling_and_sleeping(index, monkeypatch, capsys):
     probe = REG.waiting["probes"][index]
-    words = " ".join(probe["command"])
-    argv = probe["command"] + ["q"]
-    claimed = {key for key, _ in REG.replaced(argv)}
-    assert keys(f"while true; do {words} q; done") == (claimed or {f"poll:{index}"})
-    delay = f"sleep {REG.sleep_seconds}; {words} q"
+    words = probe["what"].strip("`") if "match" in probe else " ".join(probe["command"]) + " q"
+    claimed = [key for key, entry in REG.replaced(words.split()) if "with" not in entry][:1]
+    assert keys(f"while true; do {words}; done") == (set(claimed) or {f"poll:{index}"})
+    delay = f"sleep {REG.sleep_seconds}; {words}"
     assert keys(delay) == {f"sleep:{index}"}
     detail = reason(run(bash(delay, "/work"), monkeypatch, capsys))
     assert REG.waiters[probe["waiter"]]["usage"] in detail
-    assert not keys(f"sleep {REG.sleep_seconds / 2}; {words} q")
-    assert not keys(words + " q")
+    assert not keys(f"sleep {REG.sleep_seconds / 2}; {words}")
+    assert not keys(words)
 
 
 @pytest.mark.parametrize("words", REG.waiting["state_changing"])
@@ -380,3 +384,114 @@ def test_polling_only_pattern(tmp_path, monkeypatch):
     assert keys("for x in a b; do gh pr status; done") == set()
     assert keys("gh pr status") == set()
     assert keys("while true; do for x in a; do gh pr status; done; done") == {key}
+
+
+def raw(command):
+    return list(wait_guard.violations(bash(command, "/work")))
+
+
+WAITER_WAIT = 'timeout 3000 tail --pid=$(pgrep -nf "pr-wait 46 --merge" || echo 1) -f /dev/null'
+
+
+def feeds(*command):
+    """The key of the pid pattern for command that applies beside a PID wait."""
+    for i, entry in enumerate(REG.waiters["pid"]["replaces"]):
+        if entry["command"] == list(command) and "with" in entry:
+            return f"pid:{i}"
+    raise KeyError(command)
+
+
+def test_waiting_on_a_waiter_by_pattern_is_denied(monkeypatch, capsys):
+    assert keys(WAITER_WAIT) == {feeds("pgrep"), "watcher"}
+    detail = reason(run(claude(WAITER_WAIT, "/w", background=True), monkeypatch, capsys))
+    assert "Capture `$!` at launch" in detail and "completion notification" in detail
+    assert REG.waiters["pid"]["usage"] in detail and "Waiting on a waiter" in detail
+    assert "`agent-wait list`" in detail
+
+
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        ("kill -0 $(pidof foo)", {feeds("pidof")}),
+        ("P=$(pgrep -f x); while kill -0 $P; do sleep 1; done", {feeds("pgrep"), "unbounded"}),
+        ("test -d /proc/$(pgrep --full train)", {feeds("pgrep")}),
+        ("waitpid $(ps aux | grep job | awk '{print $2}')", {feeds("ps")}),
+        (
+            "pkill -f old; P=$(pgrep -f new); tail --pid=$P -f /dev/null",
+            {feeds("pkill"), feeds("pgrep")},
+        ),
+        ("agent-wait pr 5 --merge & wait $!", {"watcher"}),
+        ("pr-wait 5 & tail --pid=$! -f /dev/null", {"watcher"}),
+        ("agent-wait cmd -- pr-wait 5", {"watcher"}),
+        ("agent-wait pid $(pgrep -f pr-wait)", {feeds("pgrep"), "watcher"}),
+        (
+            "tail --pid=$(cat $XDG_RUNTIME_DIR/agent-wait/pr.json | jq .pid) -f /dev/null",
+            {"watcher"},
+        ),
+        ("bash -c 'tail --pid=$(pgrep -f agent-wait) -f /dev/null'", {feeds("pgrep"), "watcher"}),
+    ],
+)
+def test_pid_lookups_and_waits_on_waiters(command, expected):
+    assert keys(command) == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "PID=$!; tail --pid=$PID -f /dev/null",
+        "sleep 30 & PID=$!; agent-wait pid $PID",
+        "agent-wait pid 1234",
+        "agent-wait list",
+        "agent-wait list --json; tail --pid=$PID -f /dev/null",
+        "agent-wait stop pr 48",
+        "agent-wait cmd -- make -j8",
+        "gh issue view 5",
+        "pgrep -f foo; echo done",
+        "ps aux | grep foo",
+        "make & make docs & wait",
+        "kill -TERM $(pgrep -f old-server)",
+    ],
+)
+def test_pid_waits_without_a_lookup_are_allowed(command):
+    assert not keys(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["agent-wait list", "agent-wait list --json", "agent-wait stop 1234", "agent-wait --help"],
+)
+def test_watcher_controls_run_in_the_foreground(command, monkeypatch, capsys):
+    assert run(claude(command, "/w"), monkeypatch, capsys) == ""
+    assert run(claude(command, "/w", background=False), monkeypatch, capsys) == ""
+
+
+@pytest.mark.parametrize(
+    "command,concrete",
+    [
+        (
+            "while ! gh issue view 5 --json state | grep -q CLOSED; do sleep 30; done",
+            "agent-wait issue 5 --until closed",
+        ),
+        ("sleep 60; gh api repos/o/r/issues/5/comments", "agent-wait issue 5 --until comment"),
+        ("sleep 60; gh api repos/o/r/issues/9", "agent-wait issue 9 --until closed"),
+        (
+            "for i in 1 2; do gh -R o/r pr view 5 --json reviews; sleep 9; done",
+            "agent-wait review 5 --until approved -R o/r",
+        ),
+        ("sleep 60; gh api repos/o/r/pulls/5/reviews", "agent-wait review 5"),
+        ("sleep 30; gh release view v1.0", "agent-wait release v1.0"),
+        ("sleep 30; gh api repos/o/r/releases/tags/v2", "agent-wait release v2"),
+        ("sleep 30; gh api repos/o/r/actions/runs/77/jobs", "agent-wait run 77"),
+        ("while true; do gh pr checks 7; sleep 5; done", "agent-wait pr 7 --merge"),
+        ("sleep 30; gh --repo a/b run view 9 --json status", "agent-wait run 9 -R a/b"),
+    ],
+)
+def test_denials_name_the_concrete_waiter(command, concrete, monkeypatch, capsys):
+    detail = reason(run(bash(command, "/w"), monkeypatch, capsys))
+    assert f"`{concrete}`" in detail
+
+
+def test_probes_without_their_fields_name_the_usage(monkeypatch, capsys):
+    detail = reason(run(bash("sleep 30; gh run list --limit 1", "/w"), monkeypatch, capsys))
+    assert f"Use `{REG.waiters['run']['usage']}` instead" in detail
+    assert [key for key in raw("sleep 30; gh api repos/o/r/actions/workflows") if "=" in key] == []

@@ -37,7 +37,8 @@ GIT_WRAPPER_SHIM = (
     f'/{GIT_HOOKS} "$@"\n'
 )
 AGENT_WAIT_SHIM = f'#!/bin/sh\nexec /usr/bin/python3 {INSTALLED_GUARDS}/agent_wait.py "$@"\n'
-TOOLS = ("pr_wait.py", "agent_wait.py")
+PR_WAIT_SHIM = f'#!/bin/sh\nexec /usr/bin/python3 {INSTALLED_GUARDS}/pr_wait.py "$@"\n'
+TOOLS = ("pr_wait.py", "agent_wait.py", "gh_kinds.py", "watch_core.py")
 NOT_INSTALLED = {"conftest.py", "hooktest.py"}
 CLASSES = ("shell", "write")
 DIRECTIVES = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "opencode": "AGENTS.md"}
@@ -141,7 +142,7 @@ def plan(root, policy_path):
         (f"{GUARD_DIR}/{name}", 0o755, (root / "tools" / name).read_bytes()) for name in TOOLS
     ]
     files.append((f"{GUARD_DIR}/policy.json", 0o644, policy_text))
-    files.append((PR_WAIT, 0o755, (root / "tools" / "pr_wait.py").read_bytes()))
+    files.append((PR_WAIT, 0o755, PR_WAIT_SHIM))
     files.append((AGENT_WAIT, 0o755, AGENT_WAIT_SHIM))
     files.append((KNOWN_HOSTS, 0o755, (root / "fleet" / "known_hosts.py").read_bytes()))
     for hook, module in GIT_HOOK_MODULES.items():

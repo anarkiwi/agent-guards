@@ -1,5 +1,8 @@
-"""Tests for agent-wait: a fake gh on PATH, a local HTTP registry and real processes."""
+"""Tests for agent-wait's local kinds (pkg, pid, cmd), its cleanup after a merge, the
+list and stop controls, and its agreement with the waiter registry."""
 
+import contextlib
+import hashlib
 import json
 import os
 import subprocess
@@ -13,97 +16,53 @@ import pytest
 
 import waiters
 import agent_wait
+import watch_core as core
 
 URL = "https://github.com/acme/widget/pull/7"
-RUN_URL = "https://github.com/acme/widget/actions/runs/5"
 SHA = "c" * 40
-FAKE_GH = """#!/usr/bin/env python3
-import json, os, sys
-state = os.environ["FAKE_GH"]
-argv = sys.argv[1:]
-with open(os.path.join(state, "calls.jsonl"), "a") as log:
-    log.write(json.dumps(argv) + "\\n")
-with open(os.path.join(state, "script.json")) as handle:
-    rules = json.load(handle)
-counts_path = os.path.join(state, "counts.json")
-counts = json.load(open(counts_path)) if os.path.exists(counts_path) else {}
-for i, rule in enumerate(rules):
-    if argv[: len(rule["match"])] == rule["match"]:
-        n = counts.get(str(i), 0)
-        counts[str(i)] = n + 1
-        json.dump(counts, open(counts_path, "w"))
-        reply = rule["replies"][min(n, len(rule["replies"]) - 1)]
-        out = reply.get("json")
-        sys.stdout.write(json.dumps(out) if out is not None else reply.get("stdout", ""))
-        sys.stderr.write(reply.get("stderr", ""))
-        sys.exit(reply.get("rc", 0))
-sys.stderr.write("fake gh: no rule for %r" % argv)
-sys.exit(1)
-"""
+PULL = "repos/acme/widget/pulls/7"
 
 
-def pr(**overrides):
-    status = {
+def pull(**overrides):
+    data = {
         "number": 7,
-        "url": URL,
-        "state": "OPEN",
-        "mergeable": "MERGEABLE",
-        "mergeStateStatus": "CLEAN",
-        "headRefOid": SHA,
-        "statusCheckRollup": [
-            {"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"},
-        ],
+        "html_url": URL,
+        "state": "open",
+        "merged": False,
+        "mergeable": True,
+        "mergeable_state": "clean",
+        "head": {"sha": SHA, "ref": "feat"},
+        "base": {"repo": {"full_name": "acme/widget"}},
     }
-    status.update(overrides)
-    return status
+    data.update(overrides)
+    return {"json": data}
 
 
-def ok(value):
-    return {"json": value}
+def script_pr(gh, *pulls, merge=None):
+    rules = [
+        (PULL, list(pulls)),
+        (
+            f"repos/acme/widget/commits/{SHA}/check-runs?per_page=100",
+            [{"json": {"check_runs": []}}],
+        ),
+        (f"repos/acme/widget/commits/{SHA}/status", [{"json": {"statuses": []}}]),
+    ]
+    if merge is not None:
+        rules.append((["pr", "merge"], [merge]))
+    gh.script(*rules)
 
 
-@pytest.fixture(autouse=True)
-def isolated(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
-    for name in ("CLAUDE_PROJECT_DIR", "AGENT_PROJECT_DIR"):
-        monkeypatch.delenv(name, raising=False)
-
-
-@pytest.fixture(name="bindir")
-def bindir_fixture(tmp_path, monkeypatch):
-    path = tmp_path / "bin"
-    path.mkdir()
-    monkeypatch.setenv("PATH", f"{path}{os.pathsep}{os.environ['PATH']}")
-    return path
-
-
-class FakeGh:
-    """gh on PATH answering scripted replies per argv prefix, in order, repeating the last."""
-
-    def __init__(self, bindir, state):
-        self.state = state
-        state.mkdir()
-        (bindir / "gh").write_text(FAKE_GH)
-        (bindir / "gh").chmod(0o755)
-        os.environ["FAKE_GH"] = str(state)
-
-    def script(self, *rules):
-        data = [{"match": match, "replies": replies} for match, replies in rules]
-        (self.state / "script.json").write_text(json.dumps(data))
-        (self.state / "counts.json").unlink(missing_ok=True)
-
-    def calls(self):
-        path = self.state / "calls.jsonl"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-
-
-@pytest.fixture(name="gh")
-def gh_fixture(bindir, tmp_path, monkeypatch):
-    fake = FakeGh(bindir, tmp_path / "gh")
-    monkeypatch.setenv("FAKE_GH", str(fake.state))
-    return fake
+@contextlib.contextmanager
+def held(kind, key, **fields):
+    """A live record for kind and key, held by a sleeping child process."""
+    with subprocess.Popen(["sleep", "60"]) as child:
+        record = core.Record(kind, key, {"label": f"{kind} {key}", **fields})
+        record.data.update(pid=child.pid, start=core.proc_stat(child.pid)[2])
+        record.claim()
+        try:
+            yield child
+        finally:
+            child.kill()
 
 
 def git(cwd, *args):
@@ -144,148 +103,40 @@ def checkout_fixture(tmp_path):
 
 def test_pr_merge_prunes_the_merged_branch(gh, checkout, monkeypatch, capsys):
     main, tree = checkout
-    merged = pr(state="MERGED")
-    gh.script(
-        (
-            ["pr", "view", "7", "--json", "headRefName,state,url"],
-            [ok({"headRefName": "feat", "state": "MERGED", "url": URL})],
-        ),
-        (["pr", "view"], [ok(pr()), ok(merged)]),
-        (["pr", "merge"], [{"rc": 0}]),
-    )
+    script_pr(gh, pull(), pull(merged=True, state="closed"), merge={"rc": 0})
     monkeypatch.chdir(main)
-    assert agent_wait.main(["pr", "7", "--merge", "--interval", "0"]) == agent_wait.OK
+    assert agent_wait.main(["pr", "7", "-R", "acme/widget", "--merge", "--interval", "0"]) == 0
     out = capsys.readouterr().out
-    assert "pr-wait: MERGED" in out
+    assert "agent-wait: MERGED" in out
     assert "agent-wait: cleanup: feat: removed" in out
     assert not tree.exists()
     assert "feat" not in git(main, "branch", "--list")
     assert git(main, "rev-parse", "main") == git(main, "rev-parse", "origin/main")
-    merge = [c for c in gh.calls() if c[:2] == ["pr", "merge"]][0]
-    assert "--match-head-commit" in merge and SHA in merge
 
 
 def test_pr_cleanup_skips_another_repos_checkout(gh, checkout, monkeypatch, capsys):
     main, tree = checkout
     git(main, "config", "remote.origin.url", "https://github.com/acme/other.git")
-    gh.script(
-        (
-            ["pr", "view", "7", "--json", "headRefName,state,url"],
-            [ok({"headRefName": "feat", "state": "MERGED", "url": URL})],
-        ),
-        (["pr", "view"], [ok(pr(state="MERGED"))]),
-    )
+    script_pr(gh, pull(merged=True))
     monkeypatch.chdir(main)
-    assert agent_wait.main(["pr", "7", "--merge"]) == agent_wait.OK
+    assert agent_wait.main(["pr", URL, "--merge"]) == agent_wait.OK
     assert "is not a checkout of acme/widget: nothing cleaned" in capsys.readouterr().out
     assert tree.exists()
 
 
-def test_pr_cleanup_reports_gh_failure_and_unmerged(gh, tmp_path, monkeypatch, capsys):
+def test_pr_cleanup_needs_a_merge(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    gh.script(
-        (["pr", "view", "7", "--json", "headRefName,state,url"], [{"rc": 1, "stderr": "boom"}]),
-        (["pr", "view"], [ok(pr(state="MERGED"))]),
-    )
-    assert agent_wait.main(["pr", "7", "--merge"]) == agent_wait.OK
-    assert "cleanup: skipped: boom" in capsys.readouterr().out
-    gh.script(
-        (["pr", "view", "7", "--json", "headRefName,state,url"], [ok({"state": "OPEN"})]),
-        (["pr", "view"], [ok(pr(state="MERGED"))]),
-    )
-    assert agent_wait.main(["pr", "7", "--merge"]) == agent_wait.OK
-    assert "PR not merged: nothing to clean up" in capsys.readouterr().out
+    assert agent_wait.cleanup({"merged": False}) == ["PR not merged: nothing to clean up"]
+    assert agent_wait.cleanup({}) == ["PR not merged: nothing to clean up"]
 
 
 def test_pr_outcomes_pass_through_without_cleanup(gh, capsys):
-    gh.script((["pr", "view"], [ok(pr(mergeable="CONFLICTING"))]))
-    assert agent_wait.main(["pr", "7", "--merge"]) == 3
-    gh.script((["pr", "view"], [ok(pr())]))
-    assert agent_wait.main(["pr", "7", "-R", "acme/widget"]) == agent_wait.OK
+    script_pr(gh, pull(mergeable=False))
+    assert agent_wait.main(["pr", "7", "-R", "acme/widget", "--merge"]) == 3
+    script_pr(gh, pull())
+    assert agent_wait.main(["pr", "7", "-R", "acme/widget", "--settle", "0"]) == agent_wait.OK
     out = capsys.readouterr().out
-    assert "cleanup" not in out and "pr-wait: READY" in out
-    assert ["pr", "view", "7", "-R", "acme/widget", "--json"] == gh.calls()[-1][:6]
-
-
-def run_view(status, conclusion="", jobs=None):
-    return ok(
-        {
-            "databaseId": 5,
-            "status": status,
-            "conclusion": conclusion,
-            "url": RUN_URL,
-            "jobs": jobs or [{"name": "build", "status": status, "conclusion": conclusion}],
-        }
-    )
-
-
-@pytest.mark.parametrize(
-    "conclusion,code,outcome",
-    [
-        ("success", agent_wait.OK, "SUCCESS"),
-        ("skipped", agent_wait.OK, "SUCCESS"),
-        ("failure", agent_wait.FAILED, "FAILED: " + RUN_URL + ": failure: build"),
-        ("cancelled", agent_wait.CANCELLED, "CANCELLED"),
-    ],
-)
-def test_run_by_id(gh, capsys, conclusion, code, outcome):
-    gh.script(
-        (
-            ["run", "view", "5"],
-            [run_view("queued"), run_view("in_progress"), run_view("completed", conclusion)],
-        ),
-    )
-    assert agent_wait.main(["run", "5", "--interval", "0.01"]) == code
-    captured = capsys.readouterr()
-    assert outcome in captured.out
-    assert "#1 status=queued jobs 0/1" in captured.err
-    assert "#3 status=completed jobs 1/1" in captured.err
-
-
-def test_run_for_a_branch_finds_the_run_of_its_head(gh, capsys):
-    gh.script(
-        (["api", "repos/acme/widget/commits/main"], [{"stdout": SHA + "\n"}]),
-        (["run", "list"], [ok([]), ok([{"databaseId": 5}])]),
-        (["run", "view", "5"], [run_view("completed", "success")]),
-    )
-    argv = ["run", "release.yml@main", "-R", "acme/widget", "--interval", "0.01"]
-    assert agent_wait.main(argv) == agent_wait.OK
-    listing = [c for c in gh.calls() if c[:2] == ["run", "list"]][0]
-    assert listing[listing.index("--commit") + 1] == SHA
-    assert listing[listing.index("--workflow") + 1] == "release.yml"
-    assert "-R" in listing
-    assert "no release.yml run for cccccccccccc yet" in capsys.readouterr().err
-
-
-def test_run_for_a_sha_needs_no_lookup(gh):
-    gh.script(
-        (["run", "list"], [ok([{"databaseId": 5}])]),
-        (["run", "view", "5"], [run_view("completed", "success")]),
-    )
-    assert agent_wait.main(["run", f"ci.yml@{SHA}"]) == agent_wait.OK
-    assert not [c for c in gh.calls() if c[0] == "api"]
-    assert "-R" not in gh.calls()[0]
-
-
-def test_run_errors_and_timeouts(gh, capsys):
-    gh.script((["api"], [{"rc": 1, "stderr": "no such ref"}]))
-    assert agent_wait.main(["run", "ci.yml@nope"]) == agent_wait.ERROR
-    assert "no such ref" in capsys.readouterr().err
-    assert agent_wait.main(["run", "no-ref"]) == agent_wait.ERROR
-    gh.script((["run", "list"], [ok([])]))
-    assert agent_wait.main(["run", f"ci.yml@{SHA}", "--settle", "0.05", "--interval", "0.01"]) == 7
-    assert "no run appeared" in capsys.readouterr().out
-    gh.script((["run", "view", "5"], [run_view("in_progress")]))
-    assert agent_wait.main(["run", "5", "--timeout", "0.05", "--interval", "0.01"]) == 7
-    assert "TIMEOUT: " + RUN_URL in capsys.readouterr().out
-
-
-def test_run_already_watched(gh, capsys):
-    gh.script((["run", "view", "5"], [run_view("in_progress")]))
-    held = agent_wait.lock("run", "acme/widget-5")
-    with held:
-        assert agent_wait.main(["run", "5"]) == agent_wait.ALREADY_WATCHING
-    assert f"(pid {os.getpid()})" in capsys.readouterr().out
+    assert "cleanup" not in out and "agent-wait: READY" in out
 
 
 class Registry(BaseHTTPRequestHandler):
@@ -434,13 +285,13 @@ def test_bad_package_specs(registry_name, spec, capsys):
 
 
 def test_pkg_already_watched(capsys):
-    with agent_wait.lock("pkg", "pypi:x==1"):
+    with held("pkg", "pypi:x==1"):
         assert agent_wait.main(["pkg", "pypi", "x==1"]) == agent_wait.ALREADY_WATCHING
     assert "ALREADY_WATCHING" in capsys.readouterr().out
 
 
 def test_pkg_backoff_grows_to_the_ceiling():
-    gaps = agent_wait.gaps(10, 1.5, 20)
+    gaps = core.gaps(10, 1.5, 20)
     assert [next(gaps) for _ in range(4)] == [10, 15, 20, 20]
 
 
@@ -452,7 +303,7 @@ def test_pid_waits_for_a_real_process(capsys):
     child.wait()
     captured = capsys.readouterr()
     assert f"EXITED: pid {child.pid}: exited after" in captured.out
-    assert "#1 running" in captured.err
+    assert f"pid {child.pid} running (sleep)" in captured.err
 
 
 def test_pid_without_pidfd_polls(monkeypatch):
@@ -474,8 +325,8 @@ def test_pid_not_running_timeout_and_already_watched(capsys):
         try:
             argv = ["pid", str(child.pid), "--timeout", "0.1", "--interval", "0.05"]
             assert agent_wait.main(argv) == agent_wait.TIMEOUT
-            start = agent_wait.proc_stat(child.pid)[1]
-            with agent_wait.lock("pid", f"{child.pid}-{start}"):
+            start = core.proc_stat(child.pid)[2]
+            with held("pid", f"{child.pid}-{start}"):
                 assert agent_wait.main(["pid", str(child.pid)]) == agent_wait.ALREADY_WATCHING
         finally:
             child.kill()
@@ -499,9 +350,9 @@ def test_cmd_timeout_kills_the_process_group(tmp_path, capsys):
     assert agent_wait.main(argv + ["--", "bash", "-c", script]) == agent_wait.CMD_TIMEOUT
     grandchild = int((tmp_path / "grandchild").read_text())
     deadline = time.monotonic() + 5
-    while agent_wait.alive(grandchild) and time.monotonic() < deadline:
+    while core.alive(grandchild) and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert not agent_wait.alive(grandchild)
+    assert not core.alive(grandchild)
     assert "TIMEOUT" in capsys.readouterr().out
 
 
@@ -521,7 +372,7 @@ def test_cmd_stop_escalates_to_kill(tmp_path):
 
         subprocess.Popen.wait = quick
         try:
-            agent_wait.stop(proc)
+            agent_wait.stop_group(proc)
         finally:
             subprocess.Popen.wait = original
     assert proc.returncode == -9
@@ -533,8 +384,8 @@ def test_cmd_errors(tmp_path, capsys):
     assert "NOT_RUN" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         agent_wait.main(["cmd", "--log", str(log)])
-    key = __import__("hashlib").sha1(str(log.resolve()).encode()).hexdigest()[:16]
-    with agent_wait.lock("cmd", key):
+    key = hashlib.sha1(str(log.resolve()).encode()).hexdigest()[:16]
+    with held("cmd", key):
         assert agent_wait.main(["cmd", "--log", str(log), "--", "true"]) == 8
 
 

@@ -50,6 +50,16 @@ def first_pattern(policy):
         (lambda p: p["waiting"]["probes"].append([]), "keys must be among"),
         (lambda p: p["waiting"]["probes"][0].update(waiter="nap"), "waiter must name one of"),
         (lambda p: p["waiting"].update(value_options=[]), "value_options must map"),
+        (lambda p: first_pattern(p).update({"with": "nothing"}), ".with must be one of"),
+        (lambda p: p["waiting"]["probes"][0].update(match="("), "must be a regular expression"),
+        (lambda p: p["waiting"]["probes"][0].pop("what"), "with a match needs a `what`"),
+        (lambda p: p["waiting"]["probes"][0].update(verbs=[]), "verbs must be"),
+        (lambda p: p["waiting"]["probes"][0].update(suggest="pr-wait 1"), "suggest must start"),
+        (lambda p: p["waiting"]["pid_waits"].append({"cmd": 1}), "keys must be among"),
+        (lambda p: p["waiting"]["pid_waits"][0].update(any_prefix=""), "any_prefix must be"),
+        (lambda p: p["waiting"]["watchers"].pop("why"), "watchers keys must be"),
+        (lambda p: p["waiting"]["watchers"].update(why=""), "watchers.why must be"),
+        (lambda p: p["waiting"]["watchers"]["waits"].append([]), "watchers.waits.1. must"),
         (lambda p: p["waiting"]["value_options"].update(gh="-R"), "value_options.gh must"),
     ],
 )
@@ -128,3 +138,29 @@ def test_messages_and_table_name_each_waiter():
     probe = registry.probe(["curl"])
     assert "`agent-wait pkg" in registry.message(f"sleep:{probe}")
     assert "Polling `curl`" in registry.message(f"poll:{probe}")
+
+
+def test_watchers_and_groups():
+    registry = waiters.load()
+    assert registry.watcher(["agent-wait", "list"]) == (True, True, False)
+    assert registry.watcher(["/usr/local/bin/pr-wait", "5"]) == (True, False, False)
+    assert registry.watcher(["agent-wait", "pid", "5"]) == (True, False, True)
+    assert registry.watcher(["agent-wait", "cmd", "--", "x"]) == (True, False, True)
+    assert registry.watcher(["agent-wait", "pr", "5", "--help"]) == (True, True, False)
+    assert registry.watcher(["tail"]) == (False, False, False)
+    assert registry.in_group("pid_waits", ["tail", "--pid=3", "-f", "/dev/null"])
+    assert registry.in_group("pid_waits", ["kill", "-0", "3"])
+    assert not registry.in_group("pid_waits", ["kill", "-9", "3"])
+    assert registry.in_group("pid_waits", ["test", "-d", "/proc/3"])
+    assert not registry.in_group("pid_waits", ["tail", "-f", "log"])
+
+
+def test_suggestions_fill_fields_or_give_up():
+    registry = waiters.load()
+    argv = ["gh", "issue", "view", "5", "--json", "state"]
+    assert registry.suggestion(registry.probe(argv), argv) == "agent-wait issue 5 --until closed"
+    argv = ["gh", "issue", "list"]
+    assert registry.suggestion(registry.probe(argv), argv) is None
+    argv = ["gh", "pr", "view"]
+    assert registry.suggestion(registry.probe(argv), argv) is None
+    assert registry.suggestion(registry.probe(["curl", "x"]), ["curl", "x"]) is None

@@ -379,10 +379,12 @@ deny names the replacement invocation from the registry.
 | Rule | Source | Replacement |
 | --- | --- | --- |
 | a waiter's `replaces` pattern: `gh pr merge` (but not `--disable-auto`), `gh pr ... --watch`, `gh run watch`, any `gh ... --watch`, `watch`; `pgrep -f`, `pkill -f` or `ps` inside any loop (they match the shell running the loop) | `waiters[].replaces` | that waiter |
-| a probe (`gh pr`/`run`/`api`/`release`, `curl`, `wget`, `docker manifest`/`pull`, `skopeo`, `crane`, `pip index`/`download`/`install`, `npm view`/`info`, `git ls-remote`/`fetch`, `pgrep`, `ps`) inside a polling loop | `waiting.probes` | the probe's waiter |
+| a PID lookup by pattern -- `pgrep -f`, `pkill -f`, `pidof`, `ps` -- anywhere in a call that also waits on a PID (`tail --pid`, `waitpid`, `wait`, `kill -0`, `agent-wait pid`, a `/proc/...` test): the lookup matches the calling shell, and a `\|\| echo 1` fallback waits on PID 1 forever | `waiters[].replaces` with `with: pid_waits`, `waiting.pid_waits` | capture `$!` at launch; `agent-wait pid`; for a process the harness started in the background, its completion notification |
+| a wait on a waiter: a PID wait, or `agent-wait cmd`, in a call that also names `agent-wait` or `pr-wait` other than as that `agent-wait pid`/`cmd` itself or as `agent-wait list`/`stop`/`--help` (`agent-wait pr 5 & wait $!`, `tail --pid=$(pgrep -f pr-wait)`, `agent-wait cmd -- pr-wait 5`) | `waiting.watchers` | the waiter's completion notification; `agent-wait list` |
+| a probe (`gh pr`/`run`/`issue`/`release`/`api`, `curl`, `wget`, `docker manifest`/`pull`, `skopeo`, `crane`, `pip index`/`download`/`install`, `npm view`/`info`, `git ls-remote`/`fetch`, `pgrep`, `ps`) inside a polling loop; a probe's `match` regex picks the waiter from the arguments (`gh pr view --json reviews` names `review`, `gh api .../issues/N/comments` names `issue`) | `waiting.probes` | the probe's waiter, filled in from the command when its `suggest` fields are present (`agent-wait issue 5 --until closed`) |
 | a fixed `sleep` of at least `waiting.sleep_seconds` (units `s`/`m`/`h`/`d` and `infinity` understood) followed later in the call by a probe, outside any loop | `waiting.probes`, `waiting.sleep_seconds` | the probe's waiter |
 | a state-changing command (`git push`/`commit`/`merge`/`rebase`, `gh pr create`/`merge`, `gh release create`, `docker push`, `twine upload`, `uv publish`, `npm publish`, `cargo publish`) piped (`\|` or `\|&`) straight into `head`, `tail`, `grep`, `sed` or `awk` while `pipefail` is off | `waiting.state_changing`, `waiting.filters` | run it unpiped, `set -o pipefail` first, or `agent-wait cmd -- ...` |
-| Claude only: `agent-wait` or `pr-wait` (other than `-h`/`--help`) in a Bash call without `run_in_background` | payload shape | set `run_in_background` |
+| Claude only: `agent-wait` or `pr-wait` (other than `list`, `stop`, `-h`/`--help`) in a Bash call without `run_in_background` | payload shape, `waiting.watchers.except` | set `run_in_background` |
 | a `while`/`until` loop, or a `for ((...))` with an empty header, that sleeps, not under `timeout` and not bounded by a numeric test (`-lt`, `-le`, `-gt`, `-ge`) | fixed | `timeout <s> bash -c 'until <cond>; do sleep 5; done'` for a local condition |
 | `inotifywait` on a path under `/scratch` | fixed | a bounded poll: NFS inotify misses changes made from other hosts |
 
@@ -418,11 +420,14 @@ Real commands it denies, and the replacement:
 | `timeout 900 gh run watch 5055... --exit-status >/dev/null && echo release` | `gh run watch` | `agent-wait run 5055...` or `agent-wait run release.yml@main` |
 | `sleep 60; curl -s https://pypi.org/pypi/awhbitahl/0.8.7/json \| head -c 300` | `sleep` then `curl` | `agent-wait pkg pypi awhbitahl==0.8.7` |
 | `git push -q origin b 2>&1 \| tail -1; git ls-remote origin b` | `git push` piped into `tail` | `git push -q origin b` |
+| `timeout 3000 tail --pid=$(pgrep -nf "pr-wait 46 --merge" \|\| echo 1) -f /dev/null` | `pgrep -f` feeding a PID wait; a wait on a waiter | the background `pr-wait`'s own completion notification |
+| `while ! gh issue view 5 --json state \| grep -q CLOSED; do sleep 30; done` | `gh issue` polled; unbounded loop | `agent-wait issue 5 --until closed` |
 
-Allowed, for contrast: `gh pr view`, `gh pr create`, `gh run view`, `gh run
-list`, `git push -q`, `sleep 30` with no later probe, a lone `curl`,
-`set -o pipefail; git push 2>&1 | tail -1`, and `agent-wait ...` started in
-the background. `tools/mine_commands.py` (see [tools.md](tools.md)) replays real
+Allowed, for contrast: `gh pr view`, `gh issue view 5`, `gh pr create`, `gh
+run view`, `gh run list`, `git push -q`, `sleep 30` with no later probe, a
+lone `curl`, a lone `pgrep -f`, `set -o pipefail; git push 2>&1 | tail -1`,
+`PID=$!; tail --pid=$PID -f /dev/null`, `agent-wait pid 1234`, `agent-wait
+list` (in the foreground too) and `agent-wait ...` started in the background. `tools/mine_commands.py` (see [tools.md](tools.md)) replays real
 session logs through the guard to find misses and false denials.
 
 ## waiters.py
@@ -432,8 +437,11 @@ first of `$AGENT_GUARDS_POLICY`, `policy.json` beside the module (the installed
 `/usr/local/lib/agent-guards/policy.json`) and the checkout's root
 `policy.json`. `check(policy)` validates the `waiters` and `waiting` sections
 and is what `render.py` runs; `Registry` matches parsed commands
-(`replaced()`, `probe()`, `state_changing()`), writes deny messages
-(`message()`) and the directives table (`table()`). `agent-wait --help` and its
+(`replaced()`, which yields every matching pattern so the guard takes the
+first whose `loop` and `with` context holds; `probe()`; `in_group()`;
+`watcher()`; `state_changing()`), fills a probe's concrete suggestion
+(`suggestion()`), writes deny messages (`message()`) and the directives table
+(`table()`). `agent-wait --help` and its
 tests read the same registry.
 
 ## worktree_prune.py
