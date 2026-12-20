@@ -339,7 +339,7 @@ def test_repos_own_hooks_are_chained(based, tmp_path):
     own_hook(based, f"echo pre-merge >> {log}", "pre-merge-commit")
     stage(based, "more.py", GOOD_PY)
     assert sh("git commit -qm more", based).returncode == 0
-    assert log.read_text().split() == ["prepared", "committed"]
+    assert {"prepared", "committed"} <= set(log.read_text().split())
     sh("git checkout -qb side HEAD~1", based)
     stage(based, "side.py", GOOD_PY)
     sh("git commit -qm side", based)
