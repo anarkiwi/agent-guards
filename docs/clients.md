@@ -133,7 +133,7 @@ exports only `Guards`.
 
 ## Consuming the image
 
-From 0.7.0 to 0.8.0 a client changes only its `FROM` line: the new modules
+From 0.7.0 to 0.9.0 a client changes only its `FROM` line: the new modules
 sit in `/usr/local/lib/agent-guards/`, which every client copies whole, and
 `/usr/local/bin/pr-wait` keeps its path. openagent's image lacks
 `python3-yaml`, so its `agent-wait` uses the default job limit until
@@ -161,7 +161,7 @@ checks that the wrapper and hooks stop an unformatted `git commit -n` and a
 
 ### claude
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.8.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.9.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/agent-wait /usr/local/bin/
@@ -182,7 +182,7 @@ The `RUN` runs as root. The repo's `settings.json` then drops its `hooks` key, a
 
 ### codex
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.8.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.9.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/agent-wait /usr/local/bin/
@@ -198,7 +198,7 @@ run without the per-user `/hooks` trust review; the hooks feature is on by defau
 
 ### opencode
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.8.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.9.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/agent-wait /usr/local/bin/

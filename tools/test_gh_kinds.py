@@ -20,6 +20,7 @@ NEW = "d" * 40
 PULL = f"repos/{REPO}/pulls/7"
 RUNS = f"repos/{REPO}/commits/{SHA}/check-runs?per_page=100"
 STATUS = f"repos/{REPO}/commits/{SHA}/status"
+COMPARE = f"repos/{REPO}/compare/main...{SHA}?per_page=1"
 JOB_URL = f"https://github.com/{REPO}/actions/runs/55/job/66"
 WORKFLOW = """
 on: push
@@ -54,7 +55,7 @@ def pull(**overrides):
         "mergeable_state": "clean",
         "draft": False,
         "head": {"sha": SHA, "ref": "feat"},
-        "base": {"repo": {"full_name": REPO}},
+        "base": {"ref": "main", "repo": {"full_name": REPO}},
     }
     data.update(overrides)
     return data
@@ -85,12 +86,20 @@ def statuses(*items):
     return ok({"statuses": list(items)})
 
 
+def compared(behind=0, etag=None):
+    return ok({"behind_by": behind, "ahead_by": 1}, etag)
+
+
+EVEN = (COMPARE, [compared()])
+
+
 def script_pr(gh, pulls, runs=None, status=None, extra=()):
     gh.script(
         (PULL, pulls),
         (RUNS, runs or [checks()]),
         (STATUS, status or [statuses()]),
         *extra,
+        EVEN,
     )
 
 
@@ -133,6 +142,36 @@ def test_conflict_ends_the_wait_while_checks_run(gh, capsys):
     script_pr(gh, [ok(pull(mergeable=False))], [checks(check(status="in_progress"))])
     assert wait("pr", "7") == core.CONFLICT
     assert "rebase onto the base branch" in last(capsys)[0]
+
+
+def test_behind_ends_the_wait_while_checks_run(gh, capsys):
+    script_pr(
+        gh, [ok(pull())], [checks(check(status="in_progress"))], extra=[(COMPARE, [compared(2)])]
+    )
+    assert wait("pr", "7") == core.BEHIND
+    line = last(capsys)[0]
+    assert line.startswith(f"agent-wait: BEHIND: {URL}: main has 2 commit(s) this branch lacks")
+    assert "rebase onto origin/main" in line
+
+
+def test_base_moving_mid_wait_ends_it_and_revalidates_the_compare(gh, capsys):
+    script_pr(
+        gh,
+        [ok(pull(), "p")],
+        [checks(check(status="in_progress"))],
+        extra=[(COMPARE, [compared(0, "e0"), compared(0, "e0"), compared(1, "e1")])],
+    )
+    assert wait("pr", "7", "--merge") == core.BEHIND
+    calls = gh.api_calls(COMPARE)
+    assert len(calls) == 3 and "If-None-Match: e0" in calls[2]
+    assert not [c for c in gh.calls() if c[:2] == ["pr", "merge"]]
+    assert "main has 1 commit(s)" in last(capsys)[0]
+
+
+def test_closed_pr_skips_the_compare(gh):
+    script_pr(gh, [ok(pull(merged=True, state="closed"))])
+    assert wait("pr", "7") == core.OK
+    assert not gh.api_calls(COMPARE)
 
 
 def test_failed_checks_and_statuses_are_named(gh, capsys):
@@ -200,6 +239,8 @@ def test_new_head_after_a_merge_attempt_waits_again(gh, capsys):
         (f"repos/{REPO}/commits/{NEW}/check-runs?per_page=100", [checks()]),
         (STATUS, [statuses()]),
         (f"repos/{REPO}/commits/{NEW}/status", [statuses()]),
+        EVEN,
+        (f"repos/{REPO}/compare/main...{NEW}?per_page=1", [compared()]),
         (["pr", "merge"], [{"rc": 1, "stderr": "head moved"}, {"rc": 0}]),
     )
     assert wait("pr", "7", "--merge") == core.OK
@@ -256,6 +297,7 @@ def test_in_progress_past_its_timeout_minutes_stalls(gh, clock, capsys):
                 (PULL, [ok(pull())]),
                 (RUNS, [checks(check(status="in_progress", started=started), check("lint"))]),
                 (STATUS, [statuses()]),
+                EVEN,
             ]
         )
     )
@@ -288,6 +330,7 @@ def test_heartbeat_names_the_slow_check_once_a_minute(gh, clock, capsys):
                     ],
                 ),
                 (STATUS, [statuses()]),
+                EVEN,
             ]
         )
     )
@@ -315,6 +358,7 @@ def test_pr_by_url_and_by_branch(gh, capsys):
         (PULL, [ok(pull())]),
         (RUNS, [checks()]),
         (STATUS, [statuses()]),
+        EVEN,
     )
     assert agent_wait.main(["pr", "feat"]) == core.OK
     view = [c for c in gh.calls() if c[:2] == ["pr", "view"]][0]

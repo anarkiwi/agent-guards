@@ -374,6 +374,7 @@ class PullRequest(Target):
         self.start = core.clock()
         self.head = None
         self.merged_head = None
+        self.behind = 0
 
     def fetch(self):
         """(pull, checks): checks are check runs and commit statuses of the head."""
@@ -381,6 +382,7 @@ class PullRequest(Target):
         sha = self.data["head"]["sha"]
         runs = self.api.get(f"repos/{self.repo}/commits/{sha}/check-runs?per_page=100")
         status = self.api.get(f"repos/{self.repo}/commits/{sha}/status")
+        self.behind = self.behind_by(self.data) if self.data.get("state") == "open" else 0
         checks = [
             {
                 "id": run.get("id"),
@@ -398,6 +400,12 @@ class PullRequest(Target):
         ]
         return self.data, checks
 
+    def behind_by(self, pull):
+        """Commits on the base branch that the head does not contain."""
+        base = urllib.parse.quote(pull["base"]["ref"], safe="/")
+        found = self.api.get(f"repos/{self.repo}/compare/{base}...{pull['head']['sha']}?per_page=1")
+        return (found or {}).get("behind_by", 0)
+
     def decide(self, pull, counts, failed):  # pylint: disable=too-many-return-statements
         """The Verdict for a final state, else None to keep waiting."""
         mergeable = {True: "MERGEABLE", False: "CONFLICTING"}.get(pull.get("mergeable"), "UNKNOWN")
@@ -413,6 +421,15 @@ class PullRequest(Target):
                 "has merge conflicts with its base; rebase onto the base branch, resolve, "
                 "force-push, then wait again",
             )
+        if self.behind or merge_state == "BEHIND":
+            ref = pull["base"]["ref"]
+            return Verdict(
+                core.BEHIND,
+                "BEHIND",
+                f"{ref} has {self.behind or 'new'} commit(s) this branch lacks, so its checks "
+                f"do not cover the merge; rebase onto origin/{ref} and force-push (or "
+                "`gh pr update-branch --rebase`), then wait again",
+            )
         if failed:
             return Verdict(
                 core.FAILED,
@@ -423,13 +440,6 @@ class PullRequest(Target):
         settling = not total and core.clock() - self.start < self.args.settle
         if counts["pending"] or "UNKNOWN" in (mergeable, merge_state) or settling:
             return None
-        if merge_state == "BEHIND":
-            return Verdict(
-                core.BEHIND,
-                "BEHIND",
-                "base moved and the repo requires an up-to-date branch; run "
-                "`gh pr update-branch` or rebase and force-push, then wait again",
-            )
         if merge_state in BLOCKED_STATES or pull.get("draft"):
             return Verdict(
                 core.BLOCKED,

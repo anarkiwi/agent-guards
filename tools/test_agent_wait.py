@@ -32,7 +32,7 @@ def pull(**overrides):
         "mergeable": True,
         "mergeable_state": "clean",
         "head": {"sha": SHA, "ref": "feat"},
-        "base": {"repo": {"full_name": "acme/widget"}},
+        "base": {"ref": "main", "repo": {"full_name": "acme/widget"}},
     }
     data.update(overrides)
     return {"json": data}
@@ -46,6 +46,7 @@ def script_pr(gh, *pulls, merge=None):
             [{"json": {"check_runs": []}}],
         ),
         (f"repos/acme/widget/commits/{SHA}/status", [{"json": {"statuses": []}}]),
+        (f"repos/acme/widget/compare/main...{SHA}?per_page=1", [{"json": {"behind_by": 0}}]),
     ]
     if merge is not None:
         rules.append((["pr", "merge"], [merge]))

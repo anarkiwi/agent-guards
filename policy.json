@@ -268,7 +268,7 @@
         "1": "error",
         "2": "checks failed",
         "3": "merge conflict",
-        "4": "behind its base",
+        "4": "behind its base: rebase",
         "5": "blocked (review, draft)",
         "6": "closed",
         "7": "timeout",

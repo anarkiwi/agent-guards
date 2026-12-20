@@ -40,7 +40,7 @@ must be passed to all sub-agents.
     * always keep the main checkout to date. after every merge refresh main.
     * never work in main. use git worktrees and branches always, and delete them locally and remotely when you're done (preferably enable delete-branch-after-merge on the repo).
     * commit and push to PRs, always watch PR status and fix broken tests and merge on green.
-    * merge a PR only through `agent-wait pr <PR> --merge` (see waiting and verifying), and act on its exit (conflict: rebase; failed checks: fix). it also removes the merged branch's worktree and local branch and refreshes main.
+    * merge a PR only through `agent-wait pr <PR> --merge` (see waiting and verifying), and act on its exit (conflict or behind: rebase; failed checks: fix). it also removes the merged branch's worktree and local branch and refreshes main.
     * must have dependabot and CI tests. if the tests involve non-trivial software installs or configs, they must run in Docker and must be leverage multistage to reduce rebuild times for dependencies. 
     * if a public: must not include any copyrighted material, but you can can retrieve and cache for fixtures.
     * to keep persistent but untracked test artifacts, logs, etc put them in a gitignored directory in whichever repo you are in. do not create new non-repo directories outside of the repo you are working in.
