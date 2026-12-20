@@ -35,11 +35,33 @@ def run(payload, monkeypatch, capsys):
         ("git -c core.hooksPath=/dev/null commit -m x", "core.hooksPath"),
         ("git -c CORE.HOOKSPATH=/x commit", "core.hooksPath"),
         ("git config core.hooksPath /tmp/none", "core.hooksPath"),
-        ("git config --global --unset core.hookspath", "core.hooksPath"),
+        ("git config --system --unset core.hookspath", "core.hooksPath"),
+        ("git config core.hooks''Path /dev/null", "core.hooksPath"),
+        ("git config core.hooks\\Path /dev/null", "core.hooksPath"),
+        ("k=core.hooks; git config ${k}Path x", "named by an expansion"),
+        ("git -c core.hooks$x=/dev/null commit", "named by an expansion"),
+        ("git --config-env=core.hooksPath=V commit", "core.hooksPath"),
+        ("git config alias.ci 'commit -n'", "alias"),
+        ("git config alias.ci '!git commit --no-verify'", "shell alias"),
+        ("git -c alias.ci='commit -n' ci", "alias"),
+        ("git -c alias.ci='!git commit -n' ci", "alias"),
+        ("git config alias.c '!git add . && git commit -qn'", "alias"),
+        ('git config alias.c "\'unbalanced" && git commit -n', "-n is --no-verify"),
+        ("git commit --no-ve''rify -m x", "--no-verify"),
+        ("git commit --no-ve\\rify -m x", "--no-verify"),
+        ("git push --no-veri", "an abbreviation of --no-verify"),
+        ("git commit $(printf -- '--no-%sify' ver)", "built by a shell expansion"),
+        ("git commit --no-ve$(echo r)ify", "built by a shell expansion"),
+        ("git commit --no-$x", "built by a shell expansion"),
+        ("x=--no-verify; git commit $x", "--no-verify in a variable"),
+        ("export GIT_CONFIG_NO${x}SYSTEM=1", "named by an expansion"),
+        ("GIT_CONFIG_PARAMETERS=\"'core.hooksPath'=''\" git commit", "core.hooksPath"),
+        ("tee -a .git/config <<< '[core] hooksPath = x'", "core.hooksPath"),
         ("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath git commit", "core.hooksPath"),
         ("printf '[core]\\n\\thooksPath = x\\n' >> .git/config", "core.hooksPath"),
         ("GIT_CONFIG_NOSYSTEM=1 git commit -m x", "GIT_CONFIG_NOSYSTEM"),
         ("export GIT_CONFIG_SYSTEM=/dev/null", "GIT_CONFIG_SYSTEM"),
+        ("sed -i s/x/GIT_CONFIG_GLOBAL/ f", "GIT_CONFIG_GLOBAL"),
         ("env GIT_CONFIG_GLOBAL=/x git commit", "GIT_CONFIG_GLOBAL"),
         ('git commit -m "don\'t --no-verify" --no-verify', "--no-verify"),
     ],
@@ -70,6 +92,27 @@ def test_bypass_denied(command, named, tmp_path, monkeypatch, capsys):
         "bash -c",
         "xargs",
         "echo GIT_CONFIG",
+        "git commit -F - <<EOF\nnever pass --no-verify\ngit commit --no-verify\nEOF",
+        "git commit -q -F- <<'EOF'\nwhy hooksPath matters\nEOF",
+        "git config --get core.hooksPath",
+        "git config --get-all core.hooksPath",
+        "git config --show-origin core.hooksPath",
+        "git config --system core.hooksPath",
+        "git config core.hooksPath",
+        "git config --list --show-origin",
+        "git config --unset core.hooksPath",
+        "git config --global --unset-all core.hooksPath",
+        "git config alias.st 'status -s'",
+        "git config alias.l '!git log --oneline'",
+        "git -c alias.x='log -n 3' x",
+        "git -c user.name=x commit -m y",
+        "grep hooksPath README.md",
+        "rg -n 'no-verify|hooksPath' docs",
+        "cat .git/config | grep -i hookspath",
+        "git push origin $(git branch --show-current)",
+        'git commit -m "use --no-$flag carefully"',
+        "echo GIT_CONFIG_SYSTEM is documented",
+        "python3 <<EOF\nprint('--no-verify')\nEOF",
     ],
 )
 def test_ordinary_commands_allowed(command, tmp_path, monkeypatch, capsys):
@@ -95,5 +138,7 @@ def test_nesting_is_bounded():
     command = "git commit -n"
     for _ in range(hook_bypass_guard.MAX_DEPTH + 2):
         command = f"eval {command}"
-    assert not hook_bypass_guard.scan(command)[0]
-    assert hook_bypass_guard.scan("eval eval git commit -n")[0] == ["git commit -n"]
+    assert not hook_bypass_guard.bypasses(command)
+    assert hook_bypass_guard.bypasses("eval eval git commit -n") == [
+        "`git commit -n` (-n is --no-verify)"
+    ]

@@ -5,7 +5,9 @@ payload (`tool_name`, `cwd`, `tool_input`) on stdin and, on a violation,
 prints a `deny` decision (`hookSpecificOutput.permissionDecision`) on stdout;
 silence (exit 0, no output) allows the call. `worktree_prune.py` is a
 SessionStart hook that tidies merged branches before the session begins, and
-`pre_commit.py` is a git pre-commit hook (see [Commit hook](#commit-hook)).
+`pre_commit.py`, `pre_merge_commit.py`, `ref_transaction.py` and
+`git_wrapper.py` enforce the commit checks in git itself (see
+[Commit enforcement](#commit-enforcement)).
 
 Guards run on the system `python3`, pinned by shebang so a session's activated
 venv does not shadow it; `pygments`, their only third-party dependency, comes
@@ -59,64 +61,198 @@ order), like an `Edit` `new_string`; the `Move to` path decides whether it is
 Python; `Delete File` adds nothing. A patch that does not parse is allowed,
 since Codex would reject it too.
 
-## Commit hook
+## Commit enforcement
 
-The formatting and comment checks run in two layers:
+The formatting and comment checks (`format_check.py`, `durable_comments.py`)
+are enforced in layers, each a backstop for the one before:
 
-1. **git pre-commit hook (authoritative).** `pre_commit.py`, installed with a
-   shim at `/usr/local/lib/agent-guards/git-hooks/pre-commit`, which each client
-   enables with `git config --system core.hooksPath
-   /usr/local/lib/agent-guards/git-hooks`. git runs it in the worktree root for
-   every commit however the commit was started -- a `bash -c` string, a script,
-   `xargs`, a wrapper, a multi-line command, a `git add` in the same call. It
-   reads every staged file from the index git hands it (`GIT_INDEX_FILE`, so
-   `commit -a` and `commit <pathspec>` see exactly what they record), runs the
-   `format_check.py` and `durable_comments.py` checks, prints their reasons to
-   stderr and exits 1 on any finding. A missing formatter fails the commit with
-   an install message. With nothing staged it skips its own checks. It then runs
-   the repo's own `$(git rev-parse --git-common-dir)/hooks/pre-commit`, when that
-   is executable, with the same arguments and stdin and returns its status, so a
-   repo's hook still runs although the system `core.hooksPath` hides it.
-2. **PreToolUse guards (early feedback).** `format_check.py` and
+1. **PreToolUse guards (early feedback).** `format_check.py` and
    `durable_comments.py` predict a commit's content from the `Bash` command and
    deny it before it runs, only where that prediction is sure (see
-   [commits.py](#commitspy)); anything else is left to the hook, so they never
-   deny a commit the hook would accept.
+   [commits.py](#commitspy)); `hook_bypass_guard.py` denies commands that would
+   skip or replace the hooks. They read the command text, so a determined
+   rewording passes them; they exist to say so early and plainly.
+2. **git wrapper.** `git_wrapper.py`, linked as `/usr/local/bin/git` ahead of
+   `/usr/bin/git` on `PATH` (see [git_wrapper.py](#git_wrapperpy)). It sees the
+   argv after the shell has expanded it, so quoting, variables and command
+   substitutions no longer hide anything, and it asks git itself what
+   `core.hooksPath` and any alias resolve to.
+3. **pre-commit and pre-merge-commit hooks.** `pre_commit.py` and
+   `pre_merge_commit.py`, run by git from the system `core.hooksPath`
+   (`/usr/local/lib/agent-guards/git-hooks`) for every `git commit` and every
+   merge git commits by itself, however the command was started. They check the
+   staged content and give the friendliest message, before the commit exists.
+4. **reference-transaction hook (authoritative).** `ref_transaction.py` runs
+   for every ref update, including those `--no-verify`, `cherry-pick`, `revert`,
+   `am`, `rebase`, `merge`, `commit-tree` with `update-ref`, `reset` and
+   `branch` make, and aborts the update when the commits it brings in fail the
+   checks (see [ref_transaction.py](#ref_transactionpy)).
+5. **CI.** The client repos' own CI runs the formatters and the comment survey
+   on what is pushed: the final backstop for what no local layer can see.
 
-`hook_bypass_guard.py` denies the commands that would skip or replace the hook.
-Not covered: plumbing that writes commits without hooks (`git commit-tree`,
-`git update-ref`), a repo whose own local `core.hooksPath` (husky and the like)
-overrides the system one, and `--no-verify` used outside the guarded shell,
-such as in a script written to disk and then run.
+### pre-commit and pre-merge-commit
+
+`pre_commit.py` reads every staged file from the index git hands it
+(`GIT_INDEX_FILE`, so `commit -a` and `commit <pathspec>` see exactly what they
+record), runs the `format_check.py` and `durable_comments.py` checks, prints
+their reasons to stderr and exits 1 on any finding. A missing formatter fails
+the commit with an install message. With nothing staged it skips its own
+checks. While a merge is being concluded (`MERGE_HEAD`), a file whose staged
+content equals its content in a merged parent is not checked: that work is not
+new. `pre_merge_commit.py` does the same for a merge git commits without
+stopping; git writes `MERGE_HEAD` only after that hook, so the merged parents
+come from the commits named in `GIT_REFLOG_ACTION` (`merge <commit>...`), or
+`FETCH_HEAD` for a pull. Each then runs the repo's own hook of the same name,
+`$(git rev-parse --git-common-dir)/hooks/<name>`, when that is executable,
+with the same arguments and stdin, and returns its status, so a repo's hook
+still runs although the system `core.hooksPath` hides it.
+
+### ref_transaction.py
+
+The authoritative check. git runs the `reference-transaction` hook for every
+ref update with the state (`prepared`, `committed`, `aborted`) as its argument
+and `<old> <new> <ref>` lines on stdin; a non-zero exit in `prepared` aborts
+the whole transaction, so the commit object may exist but no branch moves onto
+it. In `prepared`:
+
+- Only `refs/heads/*` and `HEAD` count. Remote-tracking refs, tags, notes,
+  `refs/stash` and pseudo-refs (`ORIG_HEAD`, `CHERRY_PICK_HEAD`, ...) are
+  ignored, as are deletions and symbolic values.
+- The commits checked are those the new values reach and no existing ref
+  reaches (`rev-list <new>... --not --exclude=refs/stash --all`, evaluated
+  before the refs move). So a fast-forward to fetched work, a branch created at
+  an existing commit, `git pull --ff-only`, `git clone` (which writes the
+  remote refs first) and the final branch update of a rebase (whose commits
+  `HEAD` already holds) check nothing; a stash turned into a branch is checked.
+- Each commit is checked on the regular files whose content differs from every
+  one of its parents (all files of a root commit), read from the object store
+  with one `cat-file --batch`, never from the worktree. A clean merge of work
+  already checked therefore adds nothing; a conflict resolution, a cherry-pick,
+  a revert or an amend is checked on what it changes. A file already checked
+  with the same content earlier in the transaction is skipped.
+- Past `MAX_COMMITS` (64) new commits, each tip of the new history is checked
+  instead on its net change from the commits it grew from, with a note saying
+  so; one progress line per commit goes to stderr when there is more than one.
+- A git failure while listing or reading the commits refuses the update with
+  its error, rather than letting it through unchecked.
+
+Findings print the same reasons as `pre_commit.py`, headed by the commit and
+its subject, then say that `--no-verify` does not skip the check. In every
+state the repo's own `reference-transaction` hook, if executable, then runs
+with the same argument and stdin. A transaction that moves no branch to a new
+commit costs one `rev-list`; the checks load only when there is something to
+check.
+
+### git_wrapper.py
+
+Installed as `/usr/local/lib/agent-guards/git-wrapper`, a shim running
+`/usr/bin/python3 -I -S git_wrapper.py <hooks dir> "$@"`, which clients link as
+`/usr/local/bin/git` (see [clients.md](clients.md#consuming-the-image)). Before
+it `exec`s `/usr/bin/git` with the argv unchanged (so exit status, stdio and
+signals are git's own), it refuses, with exit 1 and a message naming the fix:
+
+- **a command git would run with another hooks path.** One query,
+  `/usr/bin/git <global options> config --get-regexp '^(core\.hookspath|alias\.<sub>)$'`,
+  repeats the command's `-C`, `-c`, `--git-dir`, `--work-tree`,
+  `--config-env` and `--bare` and inherits its environment, so
+  `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n`, `GIT_CONFIG_PARAMETERS`, includes and
+  local, worktree and global config all apply exactly as for the real command.
+  A value other than the hooks directory is refused with its scope and origin
+  (`config --show-origin --show-scope`). No value at all means the system
+  config was bypassed (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM`) and is
+  refused, except outside a repo or in a repo under `/tmp`, where throwaway
+  test repos live. `git config` itself is exempt from this check, so the
+  setting can always be removed.
+- **a config write that would change the hooks path**: setting
+  `core.hooksPath` (any case, legacy or `git config set` syntax, any scope) to
+  anything but the hooks directory, unsetting it at `--system`, an
+  `include.path`/`includeIf.*.path` naming a file that sets it (resolved
+  relative to the config file being written), an alias whose expansion names
+  it, an alias that skips the hooks, or any shell alias (`!...`), since a shell
+  alias runs git without the wrapper. Unsetting `core.hooksPath` at a lower
+  scope restores the system value and passes.
+- **--no-verify**: `commit`, `merge`, `am`, `cherry-pick`, `revert`, `rebase`,
+  `push` and `pull` with `--no-verify` or an abbreviation git accepts
+  (`--no-veri`...), and `commit -n` alone or clustered, before `--`; a commit
+  message is not an option.
+- **aliases resolving to any of these**: an invocation whose subcommand is an
+  alias is judged on its expansion, followed through chained aliases; a shell
+  alias is refused when it names `hooksPath`, `GIT_CONFIG`, `--no-veri` or runs
+  a git command that skips the hooks. Aliases of the commands checked here are
+  ignored, as git ignores them.
+- **planting a commit where the reference-transaction check trusts it**:
+  `update-ref` of a `refs/remotes/` or `refs/tags/` ref, and `git tag` of a
+  commit no ref other than `refs/stash` reaches.
+
+Read-only queries (`config --get`, `--get-all`, `--list`, `--show-origin`, a
+key with no value) pass. The hooks and guards call `/usr/bin/git` directly
+(`commits.GIT`), and git runs hooks and shell aliases with its exec path first
+on `PATH`, so neither passes back through the wrapper. A normal command costs
+one Python start and one `git config` call before the `exec`.
+
+### Known gaps
+
+- Running `/usr/bin/git` (or `/usr/lib/git-core/git`) directly skips only the
+  wrapper: the hooks still run from the system config. But such a call with
+  `-c core.hooksPath=...`, `GIT_CONFIG_NOSYSTEM=1` or a planted config skips
+  every hook, the reference-transaction check included, and no hook can detect
+  that it was not run. `hook_bypass_guard.py` denies the plain spellings; CI is
+  the backstop.
+- Commits reachable from a tag or remote-tracking ref are trusted. The wrapper
+  refuses planting a dangling commit there with `git tag` and `update-ref`,
+  but a local `git fetch . <commit>:refs/remotes/...` or `/usr/bin/git` can
+  still do it.
+- Fetching straight into a local branch (`git fetch origin pull/1/head:pr`)
+  checks the fetched commits, since no ref held them before; unformatted
+  upstream work fetched that way is refused. Fetch into remote-tracking refs
+  and branch from there instead.
+- Only `pre-commit`, `pre-merge-commit` and `reference-transaction` chain to the
+  repo's own hooks; the system `core.hooksPath` still hides a repo's other hooks
+  (`commit-msg`, `pre-push`...).
 
 ## hook_bypass_guard.py
 
-Denies a `Bash` command that would skip or replace the commit hooks:
+Early feedback on a `Bash` command that would skip or replace the commit hooks;
+the [git wrapper](#git_wrapperpy) and the
+[reference-transaction hook](#ref_transactionpy) are the enforcement. Each
+simple command is judged on its dequoted argv (`commits.segments()` and
+`unwrap()`), so `--no-ve''rify` and `--no-ve\rify` are `--no-verify`. It
+denies:
 
-- `--no-verify`, or any abbreviation git accepts (`--no-veri`...), anywhere in
-  the text, unless every occurrence is inside a `git commit -m`/`--message`
-  value, so a message may still mention it;
-- `git commit -n`, alone or clustered (`-nm`, `-anm`), found by parsing the
-  commit's options, so `-m n` and `-mn` (a message of `n`) pass;
-- `hooksPath` in any case anywhere in the text (`git -c core.hooksPath=...`,
-  `git config`, `GIT_CONFIG_KEY_*`, a hand-edited config file);
-- any mention of `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` or
-  `GIT_CONFIG_NOSYSTEM`.
+- `git <commit|merge|am|cherry-pick|revert|rebase|push|pull>` with
+  `--no-verify` or an abbreviation git accepts, and `git commit -n` alone or
+  clustered (`-nm`, `-anm`), found by parsing the commit's options, so `-m n`
+  and `-mn` (a message of `n`) pass;
+- `core.hooksPath` in a `git -c` or `--config-env` key, or written by
+  `git config` (unsetting it below `--system` restores the system value and
+  passes); a config key built by an expansion (`git config ${k}Path`);
+- an alias, written with `git config alias.*` or given with `git -c alias.*=`,
+  that skips the hooks, or a shell alias naming `--no-`, `no-veri` or
+  `hooksPath`;
+- an option built by an expansion next to `--no-` (`--no-ve$(echo r)ify`,
+  `$(printf -- '--no-%sify' ver)`), and a variable assigned `--no-verify`;
+- an assignment, `export` or `env` of `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`
+  or `GIT_CONFIG_NOSYSTEM`, of `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_KEY_<n>`
+  naming `hooksPath`, or of a `GIT_CONFIG` variable whose name is an expansion;
+- `hooksPath` in the arguments of any other command (`printf ... >> .git/config`,
+  `tee`, `sed -i`), unless the command only reads text (`grep`, `rg`, `cat`,
+  `head`, `less`, `find`, ...).
 
-The raw text is scanned as well as the parsed commands, and heredoc bodies,
-`bash|sh|zsh|dash|ksh -c` strings, `eval` and `xargs` arguments are parsed as
-commands too, so none of them hides a bypass. A message held in a heredoc
-counts as a message. The cost of the raw scan: any other mention of these
-strings, such as `npm --no-verify` or `git config --get core.hooksPath`, is
-denied too. The deny says the hooks are managed by the container and to fix the
-reported problem instead.
+`bash|sh|zsh|dash|ksh -c` strings, `eval` and `xargs` arguments, and the body
+of a heredoc fed to a shell (`bash <<EOF`, `cat <<EOF | sh`) are judged as
+commands too. Any other heredoc is data: a message for `git commit -F -` may
+say `--no-verify`. Read-only queries pass: `git config --get core.hooksPath`,
+`git config --system core.hooksPath`, `grep hooksPath README.md`. A command
+the shell lexer cannot parse is scanned as raw text for `--no-veri` and
+`hooksPath`. The deny says the hooks are managed by the container and to fix
+the reported problem instead.
 
 ## format_check.py
 
 Enforces the formatting CI checks, at commit time rather than after a push.
 Matches `git commit` in the `Bash` command, predicts what that commit would
 record (see [commits.py](#commitspy)) and denies it if any file fails its
-formatter; the [commit hook](#commit-hook) runs the same check on what git
+formatter; the [commit hooks](#commit-enforcement) runs the same check on what git
 actually records:
 
 | Suffix | Formatter |
@@ -145,7 +281,7 @@ invariant behind it, never a measurement or the story of how the code got here.
 Matches `git commit` in the `Bash` command with the same prediction as
 `format_check.py` (see [commits.py](#commitspy)), reconstructs the bytes that
 commit would record, and denies it when a comment or docstring carries (the
-[commit hook](#commit-hook) runs the same check on what git records):
+[commit hooks](#commit-enforcement) runs the same check on what git records):
 
 - a measured quantity — a number with a time, size, rate, power or throughput
   unit (`30ms`, `4 GiB`, `900 Mbps`),
@@ -194,7 +330,8 @@ session started in a linked worktree may still create siblings within the same
 repo. A command operating on the session repo, or on a directory that is not a
 repo, must place its worktree inside the session repo. A command operating on
 another repo must place its worktree inside that repo's main worktree, which
-must be under `/scratch`, and never inside the session repo -- so another repo
+must be under `/scratch` (or, for a throwaway repo, under the temp directory,
+`$TMPDIR` or `/tmp`), and never inside the session repo -- so another repo
 nested in the session repo gets no worktrees. A session started outside any
 repo is unconstrained. The deny names each offending command, its target and
 where it belongs, `<repo>/.claude/worktrees/<branch>`, which must be gitignored
@@ -365,7 +502,7 @@ Shared parsing rather than a guard of its own: every guard imports it.
   would record — index content, or worktree content under `-a`/`--all` and a
   trailing pathspec — and returns it as bytes. It predicts only the simple
   case, a commit of what is already staged or already in the worktree, and
-  skips (leaving it to the [commit hook](#commit-hook)) a commit:
+  skips (leaving it to the [commit hooks](#commit-enforcement)) a commit:
   - whose directory is unknown (a shell expansion),
   - with git pointed at another repo, index or worktree,
   - after an earlier command in the same payload that changes that repo's index
@@ -384,6 +521,13 @@ Shared parsing rather than a guard of its own: every guard imports it.
   verdict)` is the whole body of a commit guard; `toplevel()`,
   `commit_contents()`, `bash_command()`, `contains()` and `deny()` are the
   helpers around them.
+- `verify_skip(sub, args)` returns the option by which a git subcommand skips a
+  hook (`--no-verify`, an abbreviation, `commit -n`); `config_change(args)`
+  parses a `git config` invocation into the write it makes (`set`, `unset` or
+  `other`, with key, value, scope and file), or `None` for a read;
+  `config_key()` canonicalises a key; `own_hook(name, cwd)` finds the repo's own
+  hook a system `core.hooksPath` hides; `GIT` is `/usr/bin/git`, which every
+  guard and hook runs.
 
 `project_dir(event)` returns the [project directory](#payloads), and
 `parse_patch(text)` returns a `PatchFile(action, path, fragments)` per file of
@@ -400,6 +544,7 @@ its module name: that directory is the script directory, so it is on
     pytest -n auto --cov=min_comments --cov=format_check --cov=commits \
         --cov=durable_comments --cov=worktree_guard --cov=worktree_prune \
         --cov=docker_mount_guard --cov=wait_guard --cov=pre_commit \
+        --cov=pre_merge_commit --cov=ref_transaction --cov=git_wrapper \
         --cov=hook_bypass_guard --cov=waiters --cov-fail-under=85
 
 `black --check .` and `pylint` also run in CI (`.github/workflows/ci.yml`).

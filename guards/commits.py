@@ -99,9 +99,29 @@ PATCH_HEADERS = {
 }
 PATCH_MOVE, PATCH_EOF, PATCH_ENV = "*** Move to: ", "*** End of File", "*** Environment ID:"
 
+# The real git binary: hooks and guards call it directly, past any wrapper on PATH.
+GIT = "/usr/bin/git" if os.access("/usr/bin/git", os.X_OK) else "git"
+
 PatchFile = namedtuple("PatchFile", "action path fragments")
 Unwrapped = namedtuple("Unwrapped", "argv wrappers chdir assignments")
 CommitArgs = namedtuple("CommitArgs", "all_flag pathspec no_verify messages")
+ConfigChange = namedtuple("ConfigChange", "kind key value scope file")
+
+NO_VERIFY = "--no-verify"
+# git accepts any unambiguous prefix of a long option; shorter ones clash with --no-verbose.
+NO_VERIFY_MIN = len("--no-veri")
+# Subcommands whose --no-verify skips a hook.
+VERIFY_COMMANDS = frozenset("commit merge am cherry-pick revert rebase push pull".split())
+HOOKS_PATH_KEY = "core.hookspath"
+CONFIG_SUBCOMMANDS = frozenset("get set unset list edit rename-section remove-section".split())
+CONFIG_VALUE_OPTS = frozenset(
+    {"-f", "--file", "--blob", "--type", "--default", "--comment", "--value", "--url"}
+)
+CONFIG_READS = frozenset(
+    "--get --get-all --get-regexp --get-urlmatch --list -l --get-color --get-colorbool".split()
+)
+CONFIG_SCOPES = frozenset({"--system", "--global", "--local", "--worktree"})
+CONFIG_OTHER_WRITES = frozenset({"--rename-section", "--remove-section", "--edit", "-e"})
 
 
 def resolve(base, path):
@@ -301,7 +321,7 @@ def commit_args(args):
         elif token.startswith("--"):
             name, eq, inline = token.partition("=")
             all_flag = all_flag or token == "--all"
-            no_verify = no_verify or token == "--no-verify"
+            no_verify = no_verify or is_no_verify(name)
             takes = name in COMMIT_VALUE_LONG and not eq
             if name == "--message":
                 messages.append(inline if eq else args[j] if j < len(args) else "")
@@ -321,6 +341,82 @@ def commit_args(args):
     return CommitArgs(all_flag, pathspec, no_verify, messages)
 
 
+def is_no_verify(token):
+    """True for --no-verify or an abbreviation of it git would accept."""
+    return len(token) >= NO_VERIFY_MIN and NO_VERIFY.startswith(token)
+
+
+def verify_skip(sub, args):
+    """Return the option by which `git sub args` skips a hook (--no-verify, an abbreviation,
+    or commit's -n alone or clustered), else None. A commit message is not an option."""
+    if sub not in VERIFY_COMMANDS:
+        return None
+    options = args[: args.index("--")] if "--" in args else args
+    if sub == "commit":
+        parsed = commit_args(args)
+        if not parsed.no_verify:
+            return None
+        options = [token for token in options if token not in parsed.messages]
+    for token in options:
+        if is_no_verify(token):
+            return token
+    return "-n" if sub == "commit" else None
+
+
+def config_key(key):
+    """Return a config key in git's canonical form: section and name lowercased."""
+    parts = key.split(".")
+    if len(parts) < 2:
+        return key.lower()
+    return ".".join([parts[0].lower(), *parts[1:-1], parts[-1].lower()])
+
+
+def _config_option(state, name, value):
+    """Fold one `git config` option into state (kind, scope, file, reads)."""
+    if name in ("-f", "--file"):
+        state.update(scope="--file", file=value)
+    elif name in CONFIG_SCOPES:
+        state["scope"] = name
+    elif name in CONFIG_READS:
+        state["reads"] = True
+    elif name in ("--unset", "--unset-all"):
+        state["kind"] = "unset"
+    elif name in ("--add", "--replace-all"):
+        state["kind"] = "set"
+    elif name in CONFIG_OTHER_WRITES:
+        state["kind"] = "other"
+
+
+def config_change(args):
+    """Return ConfigChange(kind, key, value, scope, file) for `git config args` that writes,
+    kind being set, unset or other (sections, --edit), else None for a read."""
+    state = {"kind": None, "scope": None, "file": None, "reads": False}
+    if args and args[0] in CONFIG_SUBCOMMANDS:
+        action, args = args[0], args[1:]
+        state["reads"] = action in ("get", "list")
+        state["kind"] = {"set": "set", "unset": "unset"}.get(
+            action, None if state["reads"] else "other"
+        )
+    positional, j = [], 0
+    while j < len(args):
+        token, j = args[j], j + 1
+        if positional or not token.startswith("-") or token == "-":
+            positional.append(token)
+            continue
+        name, eq, inline = token.partition("=")
+        value = None
+        if name in CONFIG_VALUE_OPTS:
+            value = inline if eq else args[j] if j < len(args) else ""
+            j += not eq
+        _config_option(state, name, value)
+    kind = state["kind"] or ("set" if len(positional) >= 2 else None)
+    if state["reads"] or kind is None:
+        return None
+    key = positional[0] if positional else ""
+    value = positional[1] if kind == "set" and len(positional) > 1 else None
+    return ConfigChange(kind, key, value, state["scope"], state["file"])
+
+
 def parse_commit(segment, cwd):
     """Return (repo_dir, all_flag, pathspec) if the segment is a git commit, else None."""
     found = git_invocation(segment, cwd)
@@ -333,12 +429,20 @@ def parse_commit(segment, cwd):
 def git(repo, *args, text=False):
     """Run git in repo, returning stdout, or None if the command fails."""
     try:
-        proc = subprocess.run(
-            ("git", "-C", repo) + args, capture_output=True, check=False, text=text
-        )
+        proc = subprocess.run((GIT, "-C", repo) + args, capture_output=True, check=False, text=text)
     except OSError:
         return None
     return proc.stdout if proc.returncode == 0 else None
+
+
+def own_hook(name, cwd):
+    """Return the repo's own executable hook called name, which a system core.hooksPath
+    hides, else None."""
+    common = git(cwd, "rev-parse", "--git-common-dir", text=True)
+    if not common:
+        return None
+    path = os.path.join(cwd, common.strip(), "hooks", name)
+    return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
 
 
 def _names(out):

@@ -3,6 +3,7 @@
 import io
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -164,10 +165,26 @@ def test_other_repo_misplaced_denied(other, command, place, monkeypatch, capsys)
 
 def test_other_repo_outside_scratch_denied(session, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(worktree_guard, "SCRATCH", str(tmp_path / "scratch"))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temp"))
     other = make_repo(tmp_path / "other")
     payload = bash("git -C ../other worktree add .claude/worktrees/x", session)
     detail = reason(run(payload, monkeypatch, capsys))
-    assert f"nowhere: {other} is not under {tmp_path / 'scratch'}" in detail
+    assert f"nowhere: {other} is not under {tmp_path / 'scratch'} or {tmp_path / 'temp'}" in detail
+
+
+@pytest.mark.parametrize(
+    "command, allowed",
+    [
+        ("git -C ../other worktree add .claude/worktrees/x", True),
+        ("git -C ../other worktree add ../elsewhere", False),
+    ],
+)
+def test_throwaway_repo_under_temp_dir(session, monkeypatch, capsys, command, allowed):
+    monkeypatch.setattr(worktree_guard, "SCRATCH", str(session.parent / "scratch"))
+    monkeypatch.setattr(tempfile, "tempdir", str(session.parent))
+    make_repo(session.parent / "other")
+    out = run(bash(command, session), monkeypatch, capsys)
+    assert (out == "") is allowed
 
 
 def test_other_repo_nested_in_session_denied(session, tmp_path, monkeypatch, capsys):
