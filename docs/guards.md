@@ -232,26 +232,72 @@ elsewhere under `/scratch`, or to use `--mount type=bind,...`.
 
 ## wait_guard.py
 
-Denies a hand-written wait that can hang, naming the replacement for each:
+Enforces that a session never hand-rolls a wait or a check of external state:
+anything it waits on outside its own shell goes through a waiter, `agent-wait
+<kind>` (see [tools.md](tools.md#agent-wait)). What each waiter replaces comes
+from the waiter registry in `policy.json` (see
+[clients.md](clients.md#waiter-registry)), read through `waiters.py`, and every
+deny names the replacement invocation from the registry.
 
-| Pattern | Why | Replacement |
+| Rule | Source | Replacement |
 | --- | --- | --- |
-| `pgrep -f`, `pkill -f` or any `ps` inside a loop | the pattern is also in the command line of the shell running the loop, so it matches itself | capture `$!`, then `tail --pid=$PID -f /dev/null` or `waitpid $PID`; or `run_in_background` |
-| `gh pr`, `gh run` or `gh api` inside a polling loop; `gh pr checks --watch` anywhere | misses merge conflicts, so it can wait forever, and multiplies watchers | `pr-wait <PR> [--merge]` (see [tools.md](tools.md)) |
-| a `while`/`until` loop, or a `for ((...))` with an empty header, that sleeps, not under `timeout` and not bounded by a numeric test (`-lt`, `-le`, `-gt`, `-ge`) | no deadline | `timeout <s> bash -c 'until <cond>; do sleep 5; done'` |
-| `inotifywait` on a path under `/scratch` | NFS: inotify misses changes made from other hosts | a bounded poll |
+| a waiter's `replaces` pattern: `gh pr merge` (but not `--disable-auto`), `gh pr ... --watch`, `gh run watch`, any `gh ... --watch`, `watch`; `pgrep -f`, `pkill -f` or `ps` inside any loop (they match the shell running the loop) | `waiters[].replaces` | that waiter |
+| a probe (`gh pr`/`run`/`api`/`release`, `curl`, `wget`, `docker manifest`/`pull`, `skopeo`, `crane`, `pip index`/`download`/`install`, `npm view`/`info`, `git ls-remote`/`fetch`, `pgrep`, `ps`) inside a polling loop | `waiting.probes` | the probe's waiter |
+| a fixed `sleep` of at least `waiting.sleep_seconds` (units `s`/`m`/`h`/`d` and `infinity` understood) followed later in the call by a probe, outside any loop | `waiting.probes`, `waiting.sleep_seconds` | the probe's waiter |
+| a state-changing command (`git push`/`commit`/`merge`/`rebase`, `gh pr create`/`merge`, `gh release create`, `docker push`, `twine upload`, `uv publish`, `npm publish`, `cargo publish`) piped (`\|` or `\|&`) straight into `head`, `tail`, `grep`, `sed` or `awk` while `pipefail` is off | `waiting.state_changing`, `waiting.filters` | run it unpiped, `set -o pipefail` first, or `agent-wait cmd -- ...` |
+| Claude only: `agent-wait` or `pr-wait` (other than `-h`/`--help`) in a Bash call without `run_in_background` | payload shape | set `run_in_background` |
+| a `while`/`until` loop, or a `for ((...))` with an empty header, that sleeps, not under `timeout` and not bounded by a numeric test (`-lt`, `-le`, `-gt`, `-ge`) | fixed | `timeout <s> bash -c 'until <cond>; do sleep 5; done'` for a local condition |
+| `inotifywait` on a path under `/scratch` | fixed | a bounded poll: NFS inotify misses changes made from other hosts |
+
+Commands are matched after `commits.unwrap()` strips wrappers (`timeout`,
+`env`, `nice`, `nohup`, `setsid`, `stdbuf`, `sudo`, `command`, `exec`, `time`,
+leading `VAR=value`), by the basename of the command and its leading
+positional words, skipping the option values `waiting.value_options` lists per
+command (so `gh -R o/r run watch 5` matches `gh run watch`). A flag such as
+`-f` also matches inside a cluster (`pgrep -af`). The first matching pattern in
+registry order wins, so `gh pr checks --watch` names `pr`, not the generic
+`gh ... --watch` of `run`.
 
 A loop is the text between `while`/`until`/`for` and its `done`, nested loops
 included; `watch <cmd>` counts as a loop around its command. A polling loop is a
 `while`, `until`, `watch` or C-style `for ((...))` loop, or any `for` loop whose
-body sleeps; a `for` over a word list that does not sleep runs a finite batch,
-so `gh` inside it is allowed unless an enclosing loop polls. The `pgrep`/`ps`
-rule applies inside any loop, since the self-match does not depend on polling. Wrappers (`timeout`,
-`env`, `nice`, `nohup`, `setsid`, `stdbuf`, `sudo`, `command`, `exec`, `time`,
-leading `VAR=value`) are skipped with `commits.unwrap()` to find the real command, and `bash|sh|zsh -c SCRIPT` is scanned as a
-nested command, bounded when a `timeout` wraps it. Heredoc bodies are data and
-are not scanned. It is a token scanner, not a shell interpreter: an unparseable
-command is allowed.
+body sleeps; a `for` over a word list that does not sleep, and a `while read`
+loop, run a finite batch, so a probe inside one is allowed unless an enclosing
+loop polls. `pipefail` is tracked through the call: `set -o pipefail` (or a
+cluster ending in `o`, as `set -euo pipefail`) turns it on, `set +o pipefail`
+off, and `bash -o pipefail -c` starts its script with it on. `bash|sh|zsh -c
+SCRIPT` is scanned as a nested command, bounded when a `timeout` wraps it.
+Heredoc bodies are data and are not scanned. The Claude rule recognises a
+Claude Code payload by its `transcript_path` and the absence of Codex's
+`turn_id`; Codex and opencode payloads carry no background flag, so the rule
+does not apply to them. It is a token scanner, not a shell interpreter: an
+unparseable command is allowed.
+
+Real commands it denies, and the replacement:
+
+| Command | Denied as | Use |
+| --- | --- | --- |
+| `gh pr merge 38 --squash --delete-branch 2>&1 \| tail -1; git worktree remove ...` | `gh pr merge`; `gh pr merge` piped into `tail` | `agent-wait pr 38 --merge` |
+| `timeout 900 gh run watch 5055... --exit-status >/dev/null && echo release` | `gh run watch` | `agent-wait run 5055...` or `agent-wait run release.yml@main` |
+| `sleep 60; curl -s https://pypi.org/pypi/awhbitahl/0.8.7/json \| head -c 300` | `sleep` then `curl` | `agent-wait pkg pypi awhbitahl==0.8.7` |
+| `git push -q origin b 2>&1 \| tail -1; git ls-remote origin b` | `git push` piped into `tail` | `git push -q origin b` |
+
+Allowed, for contrast: `gh pr view`, `gh pr create`, `gh run view`, `gh run
+list`, `git push -q`, `sleep 30` with no later probe, a lone `curl`,
+`set -o pipefail; git push 2>&1 | tail -1`, and `agent-wait ...` started in
+the background. `tools/mine_commands.py` (see [tools.md](tools.md)) replays real
+session logs through the guard to find misses and false denials.
+
+## waiters.py
+
+Shared module, installed beside the guards, that loads the registry from the
+first of `$AGENT_GUARDS_POLICY`, `policy.json` beside the module (the installed
+`/usr/local/lib/agent-guards/policy.json`) and the checkout's root
+`policy.json`. `check(policy)` validates the `waiters` and `waiting` sections
+and is what `render.py` runs; `Registry` matches parsed commands
+(`replaced()`, `probe()`, `state_changing()`), writes deny messages
+(`message()`) and the directives table (`table()`). `agent-wait --help` and its
+tests read the same registry.
 
 ## worktree_prune.py
 
@@ -296,6 +342,10 @@ Shared parsing rather than a guard of its own: every guard imports it.
   `;`, `|`, `&`, parentheses and unquoted newlines; a `\`-newline joins lines,
   a `#` comment ends at its line, and heredoc bodies are dropped as data
   (`heredocs=True` keeps them as commands).
+  `chain(command)` yields the same commands with the separator ending each,
+  and `is_pipe(separator)` says whether it pipes into the next (`|`, `|&`).
+- `shell_script(args)` returns the `SCRIPT` of `bash -c SCRIPT`, skipping long
+  options and the value of `-o`/`+o` (alone or ending a cluster).
 - `unwrap(segment)` returns the command really run, past leading keywords
   (`if`, `then`, `do`, `!`...), `NAME=value` assignments and wrappers with their
   options (`env`, `command`, `exec`, `nohup`, `nice`, `timeout`, `time`,
@@ -327,7 +377,9 @@ Shared parsing rather than a guard of its own: every guard imports it.
     known to leave files alone,
   - run inside `bash -c`, `sh -c`, `eval`, `xargs` or a script, which are not
     parsed at all.
-- `judge(contents, wanted, collect, explain)` is the shape of every commit
+- `deny_found(found, explain)` prints the deny for a non-empty finding list and is
+  the `main()` of `wait_guard.py` and `docker_mount_guard.py`;
+  `judge(contents, wanted, collect, explain)` is the shape of every commit
   check, shared by the guards and `pre_commit.py`; `deny_commits(wanted,
   verdict)` is the whole body of a commit guard; `toplevel()`,
   `commit_contents()`, `bash_command()`, `contains()` and `deny()` are the
@@ -348,6 +400,6 @@ its module name: that directory is the script directory, so it is on
     pytest -n auto --cov=min_comments --cov=format_check --cov=commits \
         --cov=durable_comments --cov=worktree_guard --cov=worktree_prune \
         --cov=docker_mount_guard --cov=wait_guard --cov=pre_commit \
-        --cov=hook_bypass_guard --cov-fail-under=85
+        --cov=hook_bypass_guard --cov=waiters --cov-fail-under=85
 
 `black --check .` and `pylint` also run in CI (`.github/workflows/ci.yml`).

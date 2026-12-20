@@ -2,8 +2,8 @@
 """Render the installed agent-guards tree for every client from policy.json.
 
 Writes, under the output directory, the absolute layout every client image
-carries: the guards, the git hooks directory, pr-wait, each client's hook
-configuration and its directives file. See docs/clients.md."""
+carries: the guards, the git hooks directory, agent-wait and pr-wait, the waiter
+registry, each client's hook configuration and its directives file. See docs/clients.md."""
 
 import argparse
 import json
@@ -15,14 +15,20 @@ from pathlib import Path
 import jinja2
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.append(str(ROOT / "guards"))
+import waiters  # pylint: disable=wrong-import-position
+
 GUARD_DIR = "usr/local/lib/agent-guards"
 SHARE_DIR = "usr/local/share/agent-guards"
 PR_WAIT = "usr/local/bin/pr-wait"
+AGENT_WAIT = "usr/local/bin/agent-wait"
 KNOWN_HOSTS = f"{GUARD_DIR}/fleet/known_hosts.py"
 GIT_HOOKS = f"{GUARD_DIR}/git-hooks"
 PRE_COMMIT = f"{GIT_HOOKS}/pre-commit"
 INSTALLED_GUARDS = Path("/") / GUARD_DIR
 PRE_COMMIT_SHIM = f'#!/bin/sh\nexec /usr/bin/python3 {INSTALLED_GUARDS}/pre_commit.py "$@"\n'
+AGENT_WAIT_SHIM = f'#!/bin/sh\nexec /usr/bin/python3 {INSTALLED_GUARDS}/agent_wait.py "$@"\n'
+TOOLS = ("pr_wait.py", "agent_wait.py")
 NOT_INSTALLED = {"conftest.py", "hooktest.py"}
 CLASSES = ("shell", "write")
 DIRECTIVES = {"claude": "CLAUDE.md", "codex": "AGENTS.md", "opencode": "AGENTS.md"}
@@ -86,8 +92,9 @@ def hooks(policy, client):
     return {"hooks": events}
 
 
-def directives(template, client):
-    """The client's directives file, rendered from the shared Jinja2 template."""
+def directives(template, client, registry):
+    """The client's directives file, rendered from the shared Jinja2 template and the
+    waiter registry."""
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(Path(template).parent),
         keep_trailing_newline=True,
@@ -96,7 +103,11 @@ def directives(template, client):
         undefined=jinja2.StrictUndefined,
         autoescape=False,
     )
-    return env.get_template(Path(template).name).render(client=client)
+    filters = registry.waiting["filters"]
+    named = ", ".join(f"`{f}`" for f in filters[:-1]) + f" or `{filters[-1]}`"
+    return env.get_template(Path(template).name).render(
+        client=client, waiters=registry.table(), filters=named
+    )
 
 
 def as_json(document):
@@ -110,8 +121,14 @@ def plan(root, policy_path):
     policy = json.loads(policy_text)
     sources = guard_sources(root / "guards")
     check(policy, {path.stem for path in sources})
+    registry = waiters.Registry(policy)
     files = [(f"{GUARD_DIR}/{path.name}", 0o755, path.read_bytes()) for path in sources]
+    files += [
+        (f"{GUARD_DIR}/{name}", 0o755, (root / "tools" / name).read_bytes()) for name in TOOLS
+    ]
+    files.append((f"{GUARD_DIR}/policy.json", 0o644, policy_text))
     files.append((PR_WAIT, 0o755, (root / "tools" / "pr_wait.py").read_bytes()))
+    files.append((AGENT_WAIT, 0o755, AGENT_WAIT_SHIM))
     files.append((KNOWN_HOSTS, 0o755, (root / "fleet" / "known_hosts.py").read_bytes()))
     files.append((PRE_COMMIT, 0o755, PRE_COMMIT_SHIM))
     for client in ("claude", "codex"):
@@ -126,7 +143,9 @@ def plan(root, policy_path):
     )
     template = root / "directives" / "AGENTS.md.j2"
     for client, name in DIRECTIVES.items():
-        files.append((f"{SHARE_DIR}/{client}/{name}", 0o644, directives(template, client)))
+        files.append(
+            (f"{SHARE_DIR}/{client}/{name}", 0o644, directives(template, client, registry))
+        )
     return files
 
 

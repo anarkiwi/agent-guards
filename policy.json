@@ -21,14 +21,7 @@
       },
       {
         "class": "shell",
-        "guards": [
-          "hook_bypass_guard",
-          "format_check",
-          "durable_comments",
-          "worktree_guard",
-          "docker_mount_guard",
-          "wait_guard"
-        ]
+        "guards": ["hook_bypass_guard", "format_check", "durable_comments", "worktree_guard", "docker_mount_guard", "wait_guard"]
       }
     ],
     "SessionStart": [
@@ -38,5 +31,242 @@
         "guards": ["worktree_prune"]
       }
     ]
-  }
+  },
+  "waiting": {
+    "sleep_seconds": 10,
+    "filters": ["head", "tail", "grep", "sed", "awk"],
+    "value_options": {
+      "gh": ["-R", "--repo", "--hostname"],
+      "git": ["-C", "-c", "--git-dir", "--work-tree", "--exec-path", "--namespace"],
+      "docker": ["-H", "--host", "-c", "--context", "--config", "-l", "--log-level"],
+      "npm": ["--registry", "-w", "--workspace"],
+      "pip": ["--index-url", "-i", "--extra-index-url"],
+      "pip3": ["--index-url", "-i", "--extra-index-url"],
+      "cargo": ["--manifest-path", "-Z"]
+    },
+    "probes": [
+      {
+        "command": ["gh", "pr"],
+        "waiter": "pr",
+        "why": "GitHub polling: it misses merge conflicts, so it can wait forever, and it duplicates other watchers."
+      },
+      {
+        "command": ["gh", "run"],
+        "waiter": "run",
+        "why": "GitHub polling: a hand-rolled poll of a run has no deadline and duplicates other watchers."
+      },
+      {
+        "command": ["gh", "api"],
+        "waiter": "pr",
+        "why": "GitHub polling: it misses merge conflicts, so it can wait forever, and it duplicates other watchers."
+      },
+      {
+        "command": ["gh", "release"],
+        "waiter": "run",
+        "why": "GitHub polling: a hand-rolled poll of a run has no deadline and duplicates other watchers."
+      },
+      {
+        "command": ["curl"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["wget"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["docker", "manifest"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["docker", "pull"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["skopeo"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["crane"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["pip", "index"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["pip", "download"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["pip", "install"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["pip3", "index"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["pip3", "install"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["npm", "view"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["npm", "info"],
+        "waiter": "pkg"
+      },
+      {
+        "command": ["git", "ls-remote"],
+        "waiter": "pr"
+      },
+      {
+        "command": ["git", "fetch"],
+        "waiter": "pr"
+      },
+      {
+        "command": ["pgrep"],
+        "waiter": "pid"
+      },
+      {
+        "command": ["ps"],
+        "waiter": "pid"
+      }
+    ],
+    "state_changing": [
+      ["git", "push"],
+      ["git", "commit"],
+      ["git", "merge"],
+      ["git", "rebase"],
+      ["gh", "pr", "create"],
+      ["gh", "pr", "merge"],
+      ["gh", "release", "create"],
+      ["docker", "push"],
+      ["twine", "upload"],
+      ["uv", "publish"],
+      ["npm", "publish"],
+      ["cargo", "publish"]
+    ]
+  },
+  "waiters": [
+    {
+      "name": "pr",
+      "usage": "agent-wait pr <PR> --merge",
+      "waits_for": "a pull request's checks and mergeability; with --merge it merges, then removes the merged branch's worktree and local branch and fast-forwards the default branch",
+      "exits": {
+        "0": "merged, or ready without --merge",
+        "1": "error",
+        "2": "checks failed",
+        "3": "merge conflict",
+        "4": "behind its base",
+        "5": "blocked (review, draft)",
+        "6": "closed",
+        "7": "timeout",
+        "8": "already watched"
+      },
+      "replaces": [
+        {
+          "command": ["gh", "pr", "merge"],
+          "unless_flag": ["--disable-auto"],
+          "what": "`gh pr merge`",
+          "why": "`gh pr merge` merges without waiting for checks or seeing a conflict, and leaves the branch's worktree behind."
+        },
+        {
+          "command": ["gh", "pr"],
+          "any_flag": ["--watch"],
+          "what": "`gh pr checks --watch`",
+          "why": "GitHub polling: it misses merge conflicts, so it can wait forever, and it duplicates other watchers."
+        }
+      ]
+    },
+    {
+      "name": "run",
+      "usage": "agent-wait run <run-id|workflow@ref>",
+      "waits_for": "a GitHub Actions run, by id or as the run of a workflow file for a branch or commit",
+      "exits": {
+        "0": "succeeded",
+        "1": "error",
+        "2": "failed",
+        "6": "cancelled",
+        "7": "timeout",
+        "8": "already watched"
+      },
+      "replaces": [
+        {
+          "command": ["gh", "run", "watch"],
+          "what": "`gh run watch`",
+          "why": "`gh run watch` is unbounded, duplicates other watchers and hides why it ended."
+        },
+        {
+          "command": ["gh"],
+          "any_flag": ["--watch"],
+          "what": "`gh ... --watch`",
+          "why": "`gh ... --watch` is unbounded and duplicates other watchers."
+        }
+      ]
+    },
+    {
+      "name": "pkg",
+      "usage": "agent-wait pkg <pypi|npm|ghcr> <name>==<version>",
+      "waits_for": "a published package or image to resolve from its registry (ghcr as owner/image:tag)",
+      "exits": {
+        "0": "resolvable",
+        "1": "error",
+        "7": "timeout",
+        "8": "already watched"
+      },
+      "replaces": []
+    },
+    {
+      "name": "pid",
+      "usage": "agent-wait pid <PID>",
+      "waits_for": "a process to exit, by the PID captured at launch",
+      "exits": {
+        "0": "exited",
+        "1": "error",
+        "7": "timeout",
+        "8": "already watched"
+      },
+      "replaces": [
+        {
+          "command": ["pgrep"],
+          "any_flag": ["-f", "--full"],
+          "loop": "any",
+          "what": "`pgrep -f` in a loop",
+          "why": "PID self-match: `pgrep -f` in a loop also matches the shell running the loop, whose command line contains the pattern, so it never ends."
+        },
+        {
+          "command": ["pkill"],
+          "any_flag": ["-f", "--full"],
+          "loop": "any",
+          "what": "`pkill -f` in a loop",
+          "why": "PID self-match: `pkill -f` in a loop also matches the shell running the loop, whose command line contains the pattern, so it never ends."
+        },
+        {
+          "command": ["ps"],
+          "loop": "any",
+          "what": "`ps | grep` in a loop",
+          "why": "PID self-match: `ps | grep` in a loop also matches the shell running the loop, whose command line contains the pattern, so it never ends."
+        }
+      ]
+    },
+    {
+      "name": "cmd",
+      "usage": "agent-wait cmd -- <command...>",
+      "waits_for": "a long command, its stdout and stderr kept whole in a log in the repo's gitignored directory, the tail printed on exit",
+      "exits": {
+        "0": "the command's own exit code",
+        "124": "timeout",
+        "8": "already watched (same --log)"
+      },
+      "replaces": [
+        {
+          "command": ["watch"],
+          "what": "`watch`",
+          "why": "`watch` reruns a command forever and keeps no record of what it saw."
+        }
+      ]
+    }
+  ]
 }

@@ -43,7 +43,7 @@ def test_opencode_directives_keep_plain_docker_wording(tree):
     assert "    * prioritize compact, efficient and performant" in text
     assert PLAIN_DOCKER in text
     assert PROXY not in text
-    assert "`pr-wait <PR> --merge` started in the background," in text
+    assert "started in the background, and you act on its exit code" in text
     assert "run_in_background" not in text
 
 
@@ -66,7 +66,7 @@ def test_directives_differ_only_where_the_clients_do(tree):
         "Installed into the i",
         "across all projects.",
         "`CLAUDE.md` files ov",
-        "    * wait for a PR ",
+        "    * never hand-rol",
     ]
 
 
@@ -127,12 +127,17 @@ def test_installed_layout_and_modes(tree):
             "opencode/AGENTS.md",
         )
     }
-    executables = guards | {render.PR_WAIT, render.KNOWN_HOSTS, render.PRE_COMMIT}
+    tools = {f"{render.GUARD_DIR}/{name}" for name in ("pr_wait.py", "agent_wait.py")}
+    executables = guards | tools | {render.PR_WAIT, render.AGENT_WAIT}
+    executables |= {render.KNOWN_HOSTS, render.PRE_COMMIT}
+    share.add(f"{render.GUARD_DIR}/policy.json")
     assert f"{render.GUARD_DIR}/pre_commit.py" in guards
     assert set(files) == executables | share
     assert all(files[f] == 0o755 for f in executables)
     assert all(files[f] == 0o644 for f in share)
     assert read(tree, SHARE / "opencode" / "policy.json") == read(ROOT, "policy.json")
+    assert read(tree, f"{render.GUARD_DIR}/policy.json") == read(ROOT, "policy.json")
+    assert read(tree, render.PR_WAIT) == read(ROOT, "tools/pr_wait.py")
 
 
 def test_git_hook_shim_runs_the_installed_pre_commit(tree):
@@ -140,6 +145,24 @@ def test_git_hook_shim_runs_the_installed_pre_commit(tree):
     assert shim.startswith("#!/bin/sh\n")
     assert 'exec /usr/bin/python3 /usr/local/lib/agent-guards/pre_commit.py "$@"' in shim
     assert render.GIT_HOOKS == "usr/local/lib/agent-guards/git-hooks"
+
+
+def test_agent_wait_shim_runs_the_installed_tool(tree):
+    shim = read(tree, render.AGENT_WAIT)
+    assert 'exec /usr/bin/python3 /usr/local/lib/agent-guards/agent_wait.py "$@"' in shim
+
+
+def test_directives_carry_the_waiter_table(tree):
+    text = read(tree, SHARE / "codex" / "AGENTS.md")
+    for name, waiter in policy_waiters().items():
+        usage = waiter["usage"].replace("|", "\\|")
+        assert f"| {name} | `{usage}` | {waiter['waits_for']} |" in text
+    assert "into `head`, `tail`, `grep`, `sed` or `awk` unless" in text
+    assert "pr-wait" not in text and "tail --pid" not in text
+
+
+def policy_waiters():
+    return {w["name"]: w for w in policy()["waiters"]}
 
 
 def test_policy_runs_the_bypass_guard_on_every_shell_call():
@@ -163,6 +186,8 @@ def fake_root(tmp_path, mutate=None):
     ):
         (root / "guards" / f"{name}.py").write_text("")
     data = {
+        "waiters": policy()["waiters"],
+        "waiting": policy()["waiting"],
         "clients": policy()["clients"],
         "events": {
             "PreToolUse": [{"class": "write", "guards": ["min_comments"]}],
@@ -180,7 +205,14 @@ def test_helper_modules_install_and_tests_do_not(tmp_path):
     out = tmp_path / "out"
     assert render.main([str(out), "--root", str(root)]) == 0
     installed = sorted(p.name for p in (out / render.GUARD_DIR).iterdir() if p.is_file())
-    assert installed == ["extra_helper.py", "min_comments.py", "worktree_prune.py"]
+    assert installed == [
+        "agent_wait.py",
+        "extra_helper.py",
+        "min_comments.py",
+        "policy.json",
+        "pr_wait.py",
+        "worktree_prune.py",
+    ]
     assert (out / render.KNOWN_HOSTS).read_bytes() == (
         ROOT / "fleet" / "known_hosts.py"
     ).read_bytes()
@@ -204,6 +236,7 @@ def test_clean_removes_stale_files(tmp_path):
         (lambda p: p["clients"].pop("codex"), "clients must be"),
         (lambda p: p["clients"]["codex"].pop("write"), "codex must map"),
         (lambda p: p.pop("events"), "KeyError"),
+        (lambda p: p["waiting"].update(sleep_seconds=-1), "sleep_seconds must be"),
     ],
 )
 def test_bad_policy_fails_without_writing(tmp_path, capsys, mutate, message):

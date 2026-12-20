@@ -1,7 +1,8 @@
 # Clients
 
 The image `ghcr.io/anarkiwi/agent-guards:<version>` carries the guards,
-`pr-wait`, each client's hook configuration and each client's directives at
+`agent-wait`, `pr-wait`, the waiter registry, each client's hook configuration
+and each client's directives at
 the absolute paths the clients install them at. Each client Dockerfile names
 it in a `FROM` line, so dependabot's docker ecosystem raises the version in
 every client the way it raises a base image.
@@ -23,6 +24,40 @@ Adding a guard is one edit here; every client picks it up from the next image.
 `render.py` refuses a policy that names a guard missing from `guards/`, a
 class outside `shell`/`write`, or a client that does not map both classes.
 
+## Waiter registry
+
+The `waiters` and `waiting` sections of `policy.json` are the one statement of
+how a session waits: `agent-wait` implements one subcommand per waiter,
+`wait_guard.py` denies what each replaces, and the directives' "waiting and
+verifying" table is rendered from them. `render.py` refuses a malformed
+registry (`guards/waiters.py` `check()`).
+
+Each `waiters[]` entry:
+
+| Key | Meaning |
+| --- | --- |
+| `name` | the `agent-wait` subcommand, `[a-z][a-z0-9-]*`, unique |
+| `usage` | the invocation named in denials and the directives; starts `agent-wait <name>` |
+| `waits_for` | what it waits for, as a phrase |
+| `exits` | `{"<code>": "<outcome>"}`, `0` included; must equal the codes `agent-wait` returns |
+| `replaces` | hand-rolled patterns it replaces: `command` (the command and its leading positional words), optional `any_flag` (one must be present), `unless_flag` (none may be), `loop` (`any`: only inside a loop; `polling`: only inside a polling loop; absent: anywhere), `what` (for the table) and `why` (for the denial) |
+
+`waiting` holds what is not one waiter's:
+
+| Key | Meaning |
+| --- | --- |
+| `sleep_seconds` | the shortest fixed `sleep` that, followed by a probe, is a hand-rolled wait |
+| `probes` | `{command, waiter, why?}`: commands that check external state; polled in a loop or run after such a sleep, they are denied naming `waiter` |
+| `state_changing` | commands whose exit code a pipe into a filter would hide |
+| `filters` | the commands that hide it (`head`, `tail`, `grep`, `sed`, `awk`) |
+| `value_options` | per command, the options that take a value, so matching skips it |
+
+Adding a waiter is one `waiters[]` entry (plus any `probes` naming it) and one
+`wait_<name>` function in `tools/agent_wait.py`'s `SUBCOMMANDS`; the guard,
+the directives and the generated tests (`guards/test_wait_guard.py` turns every
+pattern into a denial case and every usage into an allowed background call)
+follow from the registry.
+
 ## Rendered layout
 
 `render/render.py OUT` writes this tree under `OUT` (the image's final stage
@@ -32,6 +67,9 @@ is exactly that tree on `scratch`):
 | --- | --- | --- |
 | `/usr/local/lib/agent-guards/<name>.py` | 0755 | every `guards/*.py` except tests, `conftest.py` and `hooktest.py`, so a shared module such as `commits.py` sits on the guards' `sys.path`; includes `pre_commit.py` |
 | `/usr/local/lib/agent-guards/git-hooks/pre-commit` | 0755 | shim running `/usr/bin/python3 /usr/local/lib/agent-guards/pre_commit.py "$@"`, in the directory `core.hooksPath` names |
+| `/usr/local/lib/agent-guards/agent_wait.py`, `pr_wait.py` | 0755 | `tools/`, beside the guards whose modules (`waiters`, `worktree_prune`, `commits`) `agent_wait.py` imports |
+| `/usr/local/lib/agent-guards/policy.json` | 0644 | `policy.json`, the waiter registry `waiters.py` reads from beside itself |
+| `/usr/local/bin/agent-wait` | 0755 | shim running `/usr/bin/python3 /usr/local/lib/agent-guards/agent_wait.py "$@"` |
 | `/usr/local/bin/pr-wait` | 0755 | `tools/pr_wait.py` |
 | `/usr/local/lib/agent-guards/fleet/known_hosts.py` | 0755 | `fleet/known_hosts.py`, run by each client's `run.sh` in its built image (see [fleet.md](fleet.md)) |
 | `/usr/local/share/agent-guards/claude/hooks.json` | 0644 | `{"hooks": ...}` for Claude Code's `settings.json` |
@@ -56,8 +94,11 @@ by shebang, so a client image needs `python3`, `python3-pygments`, `black` and
   `AGENTS.md` files),
 - the docker socket sentence: claude and codex describe the bind-filtering
   proxy, opencode the plain socket,
-- how `pr-wait` is started: `run_in_background` for claude, in the background
+- how waiters are started: `run_in_background` for claude, in the background
   otherwise.
+
+The "waiting and verifying" section's table and filter list are rendered from
+the [waiter registry](#waiter-registry).
 
 Edit the directives here, never in a client repo. `render/test_render.py`
 pins the claude render byte for byte to `render/fixtures/CLAUDE.md` and the claude hooks to
@@ -69,8 +110,10 @@ opencode has no command-hook protocol, so `adapters/opencode/guards.js`, an
 opencode plugin, supplies one. At startup it runs the `SessionStart` groups
 whose matcher accepts `startup`; before each tool call it builds the Claude
 Code payload (`bash` as `Bash`, `write` as `Write`, `edit` as `Edit`) and runs
-that tool's guards concurrently. Any denial, or a guard that fails to run,
-throws, so opencode records the reason as the call's error.
+that tool's guards concurrently, with `AGENT_GUARDS_POLICY` set to the policy it
+loaded so `wait_guard.py` reads the same waiter registry. Any denial, or a
+guard that fails to run, throws, so opencode records the reason as the call's
+error.
 
 | Variable | Default |
 | --- | --- |
@@ -92,10 +135,10 @@ needs. Pin the version; dependabot bumps it. Every client enables the
 
 ### claude
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.5.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.6.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
-    COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
+    COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/agent-wait /usr/local/bin/
     COPY --from=guards /usr/local/share/agent-guards/claude/ /usr/local/share/agent-guards/claude/
     RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks
     COPY --from=guards --chown=${UID}:${GID} \
@@ -111,10 +154,10 @@ The `RUN` runs as root. The repo's `settings.json` then drops its `hooks` key, a
 
 ### codex
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.5.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.6.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
-    COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
+    COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/agent-wait /usr/local/bin/
     COPY --from=guards /usr/local/share/agent-guards/codex/hooks.json /etc/codex/hooks.json
     RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks
     COPY --from=guards --chown=${UID}:${GID} \
@@ -125,10 +168,10 @@ run without the per-user `/hooks` trust review; the hooks feature is on by defau
 
 ### opencode
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.5.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.6.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
-    COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/pr-wait
+    COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/agent-wait /usr/local/bin/
     RUN git config --system core.hooksPath /usr/local/lib/agent-guards/git-hooks
     USER ${CONTAINER_USER}
     COPY --from=guards --chown=${UID}:${GID} \

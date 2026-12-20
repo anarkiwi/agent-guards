@@ -155,9 +155,10 @@ def is_separator(token):
     return bool(token) and set(token) <= SEPARATOR_CHARS
 
 
-def segments(command, heredocs=False):
-    """Split a shell command into argv lists, one per simple command. Unquoted newlines
-    separate commands; heredoc bodies are dropped as data unless heredocs is set."""
+def chain(command, heredocs=False):
+    """Yield (argv, separator) per simple command of a shell command, separator being the
+    punctuation token that ends it ('' at the end). Unquoted newlines separate commands;
+    heredoc bodies are dropped as data unless heredocs is set."""
     command = command.replace("\\\n", "")
     if not heredocs:
         command = drop_heredocs(command)
@@ -172,12 +173,24 @@ def segments(command, heredocs=False):
     for token in tokens:
         if is_separator(token):
             if current:
-                yield current
+                yield current, token
             current = []
         else:
             current.append(token)
     if current:
-        yield current
+        yield current, ""
+
+
+def is_pipe(separator):
+    """True for a separator that pipes the command before it into the next, `|` or `|&`."""
+    return separator.strip("()\n") in ("|", "|&")
+
+
+def segments(command, heredocs=False):
+    """Split a shell command into argv lists, one per simple command. Unquoted newlines
+    separate commands; heredoc bodies are dropped as data unless heredocs is set."""
+    for argv, _ in chain(command, heredocs):
+        yield argv
 
 
 def _wrapper_options(name, argv):
@@ -244,12 +257,19 @@ def skip_git_options(segment, cwd):
 
 
 def shell_script(args):
-    """Return the script string of `bash -c SCRIPT` given bash's arguments, else None."""
-    for i, token in enumerate(args):
-        if not token.startswith("-"):
+    """Return the script string of `bash -c SCRIPT` given bash's arguments, else None.
+    `-o NAME`/`+o NAME`, alone or ending a cluster such as `-euo pipefail`, take a value."""
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token[:1] not in ("-", "+") or token in ("-", "--"):
             return None
-        if not token.startswith("--") and "c" in token[1:]:
+        if token.startswith("--"):
+            i += 1
+            continue
+        if "c" in token[1:]:
             return args[i + 1] if i + 1 < len(args) else None
+        i += 2 if token[-1] in "oO" else 1
     return None
 
 
@@ -561,6 +581,13 @@ def deny(reason):
             "permissionDecisionReason": reason,
         }
     }
+
+
+def deny_found(found, explain):
+    """Print the deny carrying explain(found) when found holds anything; return 0."""
+    if found:
+        print(json.dumps(deny(explain(found))))
+    return 0
 
 
 def judge(contents, wanted, collect, explain):

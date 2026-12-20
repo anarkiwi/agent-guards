@@ -3,6 +3,7 @@
 // the PreToolUse guards policy.json assigns to that tool's class. Each guard
 // reads the Claude Code hook payload on stdin and prints a deny decision or
 // nothing. A denial, or a PreToolUse guard that fails to run, aborts the call.
+// Guards read the same policy file, so wait_guard denies from its waiter registry.
 import { execFile } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
@@ -76,10 +77,11 @@ function verdict(name, { error, stdout, stderr }) {
 export const Guards = async ({ directory }) => {
   const dir = setting("AGENT_GUARDS_DIR", "OPENAGENT_GUARDS", "/usr/local/lib/agent-guards")
   const python = setting("AGENT_GUARDS_PYTHON", "OPENAGENT_GUARD_PYTHON", "/usr/bin/python3")
-  const { tools, startup } = load(process.env.AGENT_GUARDS_POLICY ?? path.join(HERE, "policy.json"))
+  const policy = process.env.AGENT_GUARDS_POLICY || path.join(HERE, "policy.json")
+  const { tools, startup } = load(policy)
   const options = {
     cwd: directory,
-    env: { ...process.env, CLAUDE_PROJECT_DIR: directory },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: directory, AGENT_GUARDS_POLICY: policy },
     maxBuffer: 16 * 1024 * 1024,
   }
   const script = (name) => path.join(dir, `${name}.py`)
