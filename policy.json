@@ -36,7 +36,7 @@
     "sleep_seconds": 10,
     "filters": ["head", "tail", "grep", "sed", "awk"],
     "value_options": {
-      "gh": ["-R", "--repo", "--hostname"],
+      "gh": ["-R", "--repo", "--hostname", "--json", "--jq", "-q", "--template", "-t"],
       "git": ["-C", "-c", "--git-dir", "--work-tree", "--exec-path", "--namespace"],
       "docker": ["-H", "--host", "-c", "--context", "--config", "-l", "--log-level"],
       "npm": ["--registry", "-w", "--workspace"],
@@ -47,23 +47,85 @@
     "probes": [
       {
         "command": ["gh", "pr"],
+        "match": "reviews|reviewDecision|latestReviews",
+        "waiter": "review",
+        "what": "`gh pr view --json reviews`",
+        "verbs": ["view", "checks"],
+        "suggest": "agent-wait review {1} --until approved",
+        "why": "GitHub polling: a hand-rolled poll for a review has no deadline, misses a PR closed meanwhile and duplicates other watchers."
+      },
+      {
+        "command": ["gh", "pr"],
         "waiter": "pr",
+        "verbs": ["view", "checks"],
+        "suggest": "agent-wait pr {1} --merge",
         "why": "GitHub polling: it misses merge conflicts, so it can wait forever, and it duplicates other watchers."
       },
       {
         "command": ["gh", "run"],
         "waiter": "run",
-        "why": "GitHub polling: a hand-rolled poll of a run has no deadline and duplicates other watchers."
+        "verbs": ["view", "watch"],
+        "suggest": "agent-wait run {1}",
+        "why": "GitHub polling: a hand-rolled poll of a run has no deadline, misses a stuck job and duplicates other watchers."
+      },
+      {
+        "command": ["gh", "issue"],
+        "waiter": "issue",
+        "verbs": ["view"],
+        "suggest": "agent-wait issue {1} --until closed",
+        "why": "GitHub polling: a hand-rolled poll of an issue has no deadline, misses it closing and duplicates other watchers."
+      },
+      {
+        "command": ["gh", "release"],
+        "waiter": "release",
+        "verbs": ["view"],
+        "suggest": "agent-wait release {1}",
+        "why": "GitHub polling: a hand-rolled poll for a release has no deadline and duplicates other watchers."
+      },
+      {
+        "command": ["gh", "api"],
+        "match": "/pulls/(?P<n>[^/ ?]+)/(reviews|comments)",
+        "waiter": "review",
+        "what": "`gh api .../pulls/N/reviews`",
+        "suggest": "agent-wait review {n}",
+        "why": "GitHub polling: a hand-rolled poll for a review has no deadline, misses a PR closed meanwhile and duplicates other watchers."
+      },
+      {
+        "command": ["gh", "api"],
+        "match": "/issues/(?P<n>[^/ ?]+)/comments",
+        "waiter": "issue",
+        "what": "`gh api .../issues/N/comments`",
+        "suggest": "agent-wait issue {n} --until comment",
+        "why": "GitHub polling: a hand-rolled poll of an issue has no deadline, misses it closing and duplicates other watchers."
+      },
+      {
+        "command": ["gh", "api"],
+        "match": "/issues/(?P<n>[^/ ?]+)(/labels|/events)?([? ]|$)",
+        "waiter": "issue",
+        "what": "`gh api .../issues/N`",
+        "suggest": "agent-wait issue {n} --until closed",
+        "why": "GitHub polling: a hand-rolled poll of an issue has no deadline, misses it closing and duplicates other watchers."
+      },
+      {
+        "command": ["gh", "api"],
+        "match": "/releases(/tags/(?P<tag>[^/ ?]+))?",
+        "waiter": "release",
+        "what": "`gh api .../releases`",
+        "suggest": "agent-wait release {tag}",
+        "why": "GitHub polling: a hand-rolled poll for a release has no deadline and duplicates other watchers."
+      },
+      {
+        "command": ["gh", "api"],
+        "match": "/actions/(runs/(?P<id>\\d+))?",
+        "waiter": "run",
+        "what": "`gh api .../actions/runs`",
+        "suggest": "agent-wait run {id}",
+        "why": "GitHub polling: a hand-rolled poll of a run has no deadline, misses a stuck job and duplicates other watchers."
       },
       {
         "command": ["gh", "api"],
         "waiter": "pr",
         "why": "GitHub polling: it misses merge conflicts, so it can wait forever, and it duplicates other watchers."
-      },
-      {
-        "command": ["gh", "release"],
-        "waiter": "run",
-        "why": "GitHub polling: a hand-rolled poll of a run has no deadline and duplicates other watchers."
       },
       {
         "command": ["curl"],
@@ -147,7 +209,54 @@
       ["uv", "publish"],
       ["npm", "publish"],
       ["cargo", "publish"]
-    ]
+    ],
+    "pid_waits": [
+      {
+        "command": ["tail"],
+        "any_flag": ["--pid"]
+      },
+      {
+        "command": ["waitpid"]
+      },
+      {
+        "command": ["wait"]
+      },
+      {
+        "command": ["kill"],
+        "any_prefix": ["-0"]
+      },
+      {
+        "command": ["agent-wait", "pid"]
+      },
+      {
+        "command": ["test"],
+        "any_prefix": ["/proc/"]
+      },
+      {
+        "command": ["["],
+        "any_prefix": ["/proc/"]
+      },
+      {
+        "command": ["[["],
+        "any_prefix": ["/proc/"]
+      },
+      {
+        "command": ["ls"],
+        "any_prefix": ["/proc/"]
+      },
+      {
+        "command": ["stat"],
+        "any_prefix": ["/proc/"]
+      }
+    ],
+    "watchers": {
+      "commands": ["agent-wait", "pr-wait"],
+      "except": ["list", "stop", "-h", "--help"],
+      "waits": [
+        ["agent-wait", "cmd"]
+      ],
+      "why": "Waiting on a waiter: `agent-wait` and `pr-wait` already wait, one watcher per target, and the harness reports a background task's exit, so a second wait on one (`tail --pid`, `waitpid`, `wait`, `kill -0`, `agent-wait pid` or `agent-wait cmd` around it) only duplicates it, and finding its PID by pattern can match the wrong process. Act on the waiter's completion notification; `agent-wait list` shows live watchers and `agent-wait stop` ends one."
+    }
   },
   "waiters": [
     {
@@ -163,7 +272,9 @@
         "5": "blocked (review, draft)",
         "6": "closed",
         "7": "timeout",
-        "8": "already watched"
+        "8": "already watched",
+        "9": "stalled (a job queued with no runner, or past its timeout-minutes)",
+        "10": "orphaned (the process that started it is gone)"
       },
       "replaces": [
         {
@@ -182,15 +293,17 @@
     },
     {
       "name": "run",
-      "usage": "agent-wait run <run-id|workflow@ref>",
-      "waits_for": "a GitHub Actions run, by id or as the run of a workflow file for a branch or commit",
+      "usage": "agent-wait run <run-id|workflow@ref> [--latest]",
+      "waits_for": "a GitHub Actions run, by id, as the run of a workflow file for a branch or commit, or with --latest the newest run",
       "exits": {
         "0": "succeeded",
         "1": "error",
         "2": "failed",
         "6": "cancelled",
         "7": "timeout",
-        "8": "already watched"
+        "8": "already watched",
+        "9": "stalled (a job queued with no runner, or past its timeout-minutes)",
+        "10": "orphaned (the process that started it is gone)"
       },
       "replaces": [
         {
@@ -207,6 +320,48 @@
       ]
     },
     {
+      "name": "issue",
+      "usage": "agent-wait issue <N> --until closed|comment|assigned|label:<name> [--from <login>]",
+      "waits_for": "an issue (or PR) to close, get a new comment (from a login), get an assignee or a label",
+      "exits": {
+        "0": "the condition was met",
+        "1": "error",
+        "6": "closed before the condition (moot)",
+        "7": "timeout",
+        "8": "already watched",
+        "10": "orphaned (the process that started it is gone)"
+      },
+      "replaces": []
+    },
+    {
+      "name": "review",
+      "usage": "agent-wait review <PR> --until approved|changes|comment [--from <login>]",
+      "waits_for": "a pull request to be approved, to get changes requested, or to get a new review or comment",
+      "exits": {
+        "0": "the awaited review or comment",
+        "1": "error",
+        "2": "the opposite review decision",
+        "6": "closed or merged first (moot)",
+        "7": "timeout",
+        "8": "already watched",
+        "10": "orphaned (the process that started it is gone)"
+      },
+      "replaces": []
+    },
+    {
+      "name": "release",
+      "usage": "agent-wait release <tag> [--asset <glob>...]",
+      "waits_for": "a GitHub release to be published (not a draft) with every named asset uploaded",
+      "exits": {
+        "0": "published",
+        "1": "error",
+        "7": "timeout",
+        "8": "already watched",
+        "10": "orphaned (the process that started it is gone)"
+      },
+      "replaces": []
+    },
+    {
       "name": "pkg",
       "usage": "agent-wait pkg <pypi|npm|ghcr> <name>==<version>",
       "waits_for": "a published package or image to resolve from its registry (ghcr as owner/image:tag)",
@@ -214,7 +369,8 @@
         "0": "resolvable",
         "1": "error",
         "7": "timeout",
-        "8": "already watched"
+        "8": "already watched",
+        "10": "orphaned (the process that started it is gone)"
       },
       "replaces": []
     },
@@ -226,7 +382,8 @@
         "0": "exited",
         "1": "error",
         "7": "timeout",
-        "8": "already watched"
+        "8": "already watched",
+        "10": "orphaned (the process that started it is gone)"
       },
       "replaces": [
         {
@@ -248,6 +405,32 @@
           "loop": "any",
           "what": "`ps | grep` in a loop",
           "why": "PID self-match: `ps | grep` in a loop also matches the shell running the loop, whose command line contains the pattern, so it never ends."
+        },
+        {
+          "command": ["pgrep"],
+          "any_flag": ["-f", "--full"],
+          "with": "pid_waits",
+          "what": "`pgrep -f` to find a PID to wait on",
+          "why": "PID lookup by pattern: `pgrep -f`, `pidof` or `ps | grep` feeding `tail --pid`, `waitpid`, `wait`, `kill -0` or `/proc/$PID` matches the shell running it, whose command line holds the pattern, so the wait never ends, and a `|| echo 1` fallback waits on PID 1, which never exits. Capture `$!` at launch and wait on that; for a process started with the harness's background mode, wait for its completion notification and never wrap it in a second wait."
+        },
+        {
+          "command": ["pkill"],
+          "any_flag": ["-f", "--full"],
+          "with": "pid_waits",
+          "what": "`pkill -f` beside a PID wait",
+          "why": "PID lookup by pattern: `pkill -f` beside a PID wait matches the shell running it, whose command line holds the pattern. Capture `$!` at launch and wait on that; for a process started with the harness's background mode, wait for its completion notification and never wrap it in a second wait."
+        },
+        {
+          "command": ["pidof"],
+          "with": "pid_waits",
+          "what": "`pidof` to find a PID to wait on",
+          "why": "PID lookup by name: `pidof` feeding a PID wait picks whichever process has the name, and an empty result or a fallback waits on the wrong one. Capture `$!` at launch and wait on that; for a process started with the harness's background mode, wait for its completion notification and never wrap it in a second wait."
+        },
+        {
+          "command": ["ps"],
+          "with": "pid_waits",
+          "what": "`ps | grep` to find a PID to wait on",
+          "why": "PID lookup by pattern: `ps | grep` feeding a PID wait matches the grep and the shell running it, whose command lines hold the pattern. Capture `$!` at launch and wait on that; for a process started with the harness's background mode, wait for its completion notification and never wrap it in a second wait."
         }
       ]
     },
@@ -258,7 +441,9 @@
       "exits": {
         "0": "the command's own exit code",
         "124": "timeout",
-        "8": "already watched (same --log)"
+        "127": "not runnable",
+        "8": "already watched (same --log)",
+        "10": "orphaned (the process that started it is gone)"
       },
       "replaces": [
         {

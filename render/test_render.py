@@ -127,7 +127,7 @@ def test_installed_layout_and_modes(tree):
             "opencode/AGENTS.md",
         )
     }
-    tools = {f"{render.GUARD_DIR}/{name}" for name in ("pr_wait.py", "agent_wait.py")}
+    tools = {f"{render.GUARD_DIR}/{name}" for name in render.TOOLS}
     executables = guards | tools | {render.PR_WAIT, render.AGENT_WAIT}
     hooks = {f"{render.GIT_HOOKS}/{hook}" for hook in render.GIT_HOOK_MODULES}
     executables |= {render.KNOWN_HOSTS, render.GIT_WRAPPER} | hooks
@@ -139,7 +139,8 @@ def test_installed_layout_and_modes(tree):
     assert all(files[f] == 0o644 for f in share)
     assert read(tree, SHARE / "opencode" / "policy.json") == read(ROOT, "policy.json")
     assert read(tree, f"{render.GUARD_DIR}/policy.json") == read(ROOT, "policy.json")
-    assert read(tree, render.PR_WAIT) == read(ROOT, "tools/pr_wait.py")
+    for name in render.TOOLS:
+        assert read(tree, f"{render.GUARD_DIR}/{name}") == read(ROOT, f"tools/{name}")
 
 
 @pytest.mark.parametrize(
@@ -165,9 +166,10 @@ def test_git_wrapper_shim_names_the_hooks_directory(tree):
     )
 
 
-def test_agent_wait_shim_runs_the_installed_tool(tree):
-    shim = read(tree, render.AGENT_WAIT)
-    assert 'exec /usr/bin/python3 /usr/local/lib/agent-guards/agent_wait.py "$@"' in shim
+@pytest.mark.parametrize("shim,tool", [("AGENT_WAIT", "agent_wait.py"), ("PR_WAIT", "pr_wait.py")])
+def test_wait_shims_run_the_installed_tools(tree, shim, tool):
+    text = read(tree, getattr(render, shim))
+    assert text == f'#!/bin/sh\nexec /usr/bin/python3 /usr/local/lib/agent-guards/{tool} "$@"\n'
 
 
 def test_directives_carry_the_waiter_table(tree):
@@ -176,7 +178,9 @@ def test_directives_carry_the_waiter_table(tree):
         usage = waiter["usage"].replace("|", "\\|")
         assert f"| {name} | `{usage}` | {waiter['waits_for']} |" in text
     assert "into `head`, `tail`, `grep`, `sed` or `awk` unless" in text
-    assert "pr-wait" not in text and "tail --pid" not in text
+    assert "pr-wait" not in text and "wait for a process with `tail --pid" not in text
+    assert "never wait on a waiter or poll its output" in text
+    assert "a waiter that says stalled means the target needs a human" in text
 
 
 def policy_waiters():
@@ -226,10 +230,12 @@ def test_helper_modules_install_and_tests_do_not(tmp_path):
     assert installed == [
         "agent_wait.py",
         "extra_helper.py",
+        "gh_kinds.py",
         "git-wrapper",
         "min_comments.py",
         "policy.json",
         "pr_wait.py",
+        "watch_core.py",
         "worktree_prune.py",
     ]
     assert (out / render.KNOWN_HOSTS).read_bytes() == (

@@ -40,14 +40,16 @@ Each `waiters[]` entry:
 | `usage` | the invocation named in denials and the directives; starts `agent-wait <name>` |
 | `waits_for` | what it waits for, as a phrase |
 | `exits` | `{"<code>": "<outcome>"}`, `0` included; must equal the codes `agent-wait` returns |
-| `replaces` | hand-rolled patterns it replaces: `command` (the command and its leading positional words), optional `any_flag` (one must be present), `unless_flag` (none may be), `loop` (`any`: only inside a loop; `polling`: only inside a polling loop; absent: anywhere), `what` (for the table) and `why` (for the denial) |
+| `replaces` | hand-rolled patterns it replaces: `command` (the command and its leading positional words), optional `any_flag` (one must be present), `unless_flag` (none may be), `loop` (`any`: only inside a loop; `polling`: only inside a polling loop; absent: anywhere), `with` (a `waiting` group, `pid_waits`, that the same call must also run), `what` (for the table) and `why` (for the denial) |
 
 `waiting` holds what is not one waiter's:
 
 | Key | Meaning |
 | --- | --- |
 | `sleep_seconds` | the shortest fixed `sleep` that, followed by a probe, is a hand-rolled wait |
-| `probes` | `{command, waiter, why?}`: commands that check external state; polled in a loop or run after such a sleep, they are denied naming `waiter` |
+| `probes` | `{command, match?, waiter, what?, verbs?, suggest?, why?}`: commands that check external state; polled in a loop or run after such a sleep, they are denied naming `waiter`. The first probe whose `command` matches and whose `match` regex (if any) is found in the joined command wins; a probe with `match` needs a `what`, a runnable example shown in the table and used by the tests. `suggest` (starting `agent-wait <waiter>`) is filled from the command -- `{1}` the second word after the probe's command words, `{name}` a named group of `match` -- when its first word is one of `verbs`, and a `-R` is carried over |
+| `pid_waits` | `{command, any_flag?, any_prefix?}`: commands that wait on a PID (`tail --pid`, `waitpid`, `wait`, `kill -0`, `agent-wait pid`, `test`/`[`/`ls`/`stat` of `/proc/...`) |
+| `watchers` | `commands` (the waiters' names), `except` (first arguments that do not wait: `list`, `stop`, `-h`, `--help`), `waits` (waiter commands that wait around another command: `agent-wait cmd`) and `why`, the denial of a wait on a waiter |
 | `state_changing` | commands whose exit code a pipe into a filter would hide |
 | `filters` | the commands that hide it (`head`, `tail`, `grep`, `sed`, `awk`) |
 | `value_options` | per command, the options that take a value, so matching skips it |
@@ -70,10 +72,10 @@ is exactly that tree on `scratch`):
 | `/usr/local/lib/agent-guards/git-hooks/pre-merge-commit` | 0755 | the same shim for `pre_merge_commit.py` |
 | `/usr/local/lib/agent-guards/git-hooks/reference-transaction` | 0755 | the same shim for `ref_transaction.py` |
 | `/usr/local/lib/agent-guards/git-wrapper` | 0755 | shim running `/usr/bin/python3 -I -S /usr/local/lib/agent-guards/git_wrapper.py /usr/local/lib/agent-guards/git-hooks "$@"`; clients link `/usr/local/bin/git` to it |
-| `/usr/local/lib/agent-guards/agent_wait.py`, `pr_wait.py` | 0755 | `tools/`, beside the guards whose modules (`waiters`, `worktree_prune`, `commits`) `agent_wait.py` imports |
+| `/usr/local/lib/agent-guards/agent_wait.py`, `gh_kinds.py`, `watch_core.py`, `pr_wait.py` | 0755 | `tools/`, beside the guards whose modules (`waiters`, `worktree_prune`, `commits`) `agent_wait.py` imports |
 | `/usr/local/lib/agent-guards/policy.json` | 0644 | `policy.json`, the waiter registry `waiters.py` reads from beside itself |
 | `/usr/local/bin/agent-wait` | 0755 | shim running `/usr/bin/python3 /usr/local/lib/agent-guards/agent_wait.py "$@"` |
-| `/usr/local/bin/pr-wait` | 0755 | `tools/pr_wait.py` |
+| `/usr/local/bin/pr-wait` | 0755 | shim running `/usr/bin/python3 /usr/local/lib/agent-guards/pr_wait.py "$@"` |
 | `/usr/local/lib/agent-guards/fleet/known_hosts.py` | 0755 | `fleet/known_hosts.py`, run by each client's `run.sh` in its built image (see [fleet.md](fleet.md)) |
 | `/usr/local/share/agent-guards/claude/hooks.json` | 0644 | `{"hooks": ...}` for Claude Code's `settings.json` |
 | `/usr/local/share/agent-guards/claude/CLAUDE.md` | 0644 | directives |
@@ -85,8 +87,10 @@ is exactly that tree on `scratch`):
 
 Hook commands are the absolute guard paths. Modules no policy group names,
 such as `commits.py` and `pre_commit.py`, install all the same. Guards run on `/usr/bin/python3`
-by shebang, so a client image needs `python3`, `python3-pygments`, `black` and
-`clang-format` from apt, plus `git` and `gh`.
+by shebang, so a client image needs `python3`, `python3-pygments`,
+`python3-yaml`, `black` and `clang-format` from apt, plus `git` and `gh`.
+`agent-wait` uses PyYAML only to read a workflow's `timeout-minutes` for
+stall detection; without it every job gets GitHub's 360-minute default.
 
 ## Directives
 
@@ -129,6 +133,12 @@ exports only `Guards`.
 
 ## Consuming the image
 
+From 0.7.0 to 0.8.0 a client changes only its `FROM` line: the new modules
+sit in `/usr/local/lib/agent-guards/`, which every client copies whole, and
+`/usr/local/bin/pr-wait` keeps its path. openagent's image lacks
+`python3-yaml`, so its `agent-wait` uses the default job limit until
+`python3-yaml` joins the `python3-pygments` line of its apt install.
+
 Each client adds the `FROM` line before its own stages and copies what it
 needs. Pin the version; dependabot bumps it. Every client enables
 [commit enforcement](guards.md#commit-enforcement) with these lines, run as
@@ -151,7 +161,7 @@ checks that the wrapper and hooks stop an unformatted `git commit -n` and a
 
 ### claude
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.7.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.8.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/agent-wait /usr/local/bin/
@@ -172,7 +182,7 @@ The `RUN` runs as root. The repo's `settings.json` then drops its `hooks` key, a
 
 ### codex
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.7.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.8.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/agent-wait /usr/local/bin/
@@ -188,7 +198,7 @@ run without the per-user `/hooks` trust review; the hooks feature is on by defau
 
 ### opencode
 
-    FROM ghcr.io/anarkiwi/agent-guards:0.7.0 AS guards
+    FROM ghcr.io/anarkiwi/agent-guards:0.8.0 AS guards
     ...
     COPY --from=guards /usr/local/lib/agent-guards/ /usr/local/lib/agent-guards/
     COPY --from=guards /usr/local/bin/pr-wait /usr/local/bin/agent-wait /usr/local/bin/

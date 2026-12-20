@@ -5,74 +5,130 @@ Commands installed into the image for sessions to call.
 ## agent-wait
 
 `tools/agent_wait.py`, installed at `/usr/local/lib/agent-guards/agent_wait.py`
-beside the guards and run by the shim `/usr/local/bin/agent-wait`: the one way
-to wait for something outside the session's own shell. Each kind is a
-[waiter](clients.md#waiter-registry) in `policy.json`; `agent-wait --help`
-prints them from the registry with their exit codes. Start it in the
-background (Claude: the Bash tool's `run_in_background`, which `wait_guard.py`
-enforces) and act on the exit notification.
+beside the guards with `gh_kinds.py` and `watch_core.py`, and run by the shim
+`/usr/local/bin/agent-wait`: the one way to wait for something outside the
+session's own shell. Each kind is a [waiter](clients.md#waiter-registry) in
+`policy.json`; `agent-wait --help` prints them from the registry with their
+exit codes. Start it in the background (Claude: the Bash tool's
+`run_in_background`, which `wait_guard.py` enforces) and act on the exit
+notification; never wait on the waiter itself.
 
-    agent-wait pr  [-R OWNER/REPO] [--merge] [--method squash|merge|rebase] PR
-    agent-wait run [-R OWNER/REPO] [--settle 300] <run-id | workflow@ref>
-    agent-wait pkg <pypi|npm|ghcr> <name==version | owner/image:tag> [--max-interval 120]
-    agent-wait pid PID
-    agent-wait cmd [--log PATH] [--tail 20] -- COMMAND...
+    agent-wait pr      [-R OWNER/REPO] [--merge] [--method squash|merge|rebase] [--settle 120] PR
+    agent-wait run     [-R OWNER/REPO] [--settle 300] [--latest] <run-id | workflow@ref | workflow>
+    agent-wait issue   [-R OWNER/REPO] [--until closed|comment|assigned|label:NAME] [--from LOGIN] N
+    agent-wait review  [-R OWNER/REPO] [--until approved|changes|comment] [--from LOGIN] PR
+    agent-wait release [-R OWNER/REPO] [--asset GLOB]... TAG
+    agent-wait pkg     <pypi|npm|ghcr> <name==version | owner/image:tag> [--max-interval 120]
+    agent-wait pid     PID
+    agent-wait cmd     [--log PATH] [--tail 20] -- COMMAND...
+    agent-wait list    [--json]
+    agent-wait stop    <PID | KIND TARGET> [--grace 10]
 
-Every kind takes `--timeout` (seconds before giving up) and `--interval`
-(seconds between polls or progress lines). Progress goes to stderr as
-`agent-wait <kind> <target> [m:ss] #<poll> <state>`, printed when the state
-changes and at least every five minutes; the last stdout line is
-`agent-wait: <OUTCOME>: <target>: <what to do next>`. One watcher per target:
-a `flock` under `$XDG_RUNTIME_DIR` (else `/tmp`) `/agent-wait/` makes a second
-exit with code 8 (`pr` shares `pr-wait`'s lock, so the two exclude each other).
+Every kind takes `--timeout` (seconds before giving up), `--interval` (seconds
+between polls) and `--heartbeat` (default 60: the most seconds between
+progress lines; no poll gap exceeds it). `pr` and `run` take `--queue-limit`
+(default 900) and `--stall-grace` (default 300). `pr`, `issue`, `review`
+and `release` accept a PR or issue URL or `-R`; without either they use the
+current checkout's GitHub repo. `pr-wait` is `agent-wait pr` under its old
+name, its lines starting `pr-wait:`.
 
 | Kind | Waits for | Exit codes |
 | --- | --- | --- |
-| `pr` | exactly `pr-wait` (below); with `--merge`, after the merge it prunes the PR's branch in the current checkout with `worktree_prune.prune(only=...)`: removes its linked worktree and local branch once origin holds the squash, and fast-forwards the default branch. It skips this when the checkout's `origin` is not the PR's repo, and keeps the session's own worktree and the main worktree. | as `pr-wait` |
-| `run` | an Actions run, by id, or `workflow@ref`: the run of that workflow file for the commit `ref` (a branch or tag is resolved to its head commit with `gh api`), waiting up to `--settle` seconds for the run to appear | 0 success (or skipped/neutral), 1 error, 2 failed (names the failed jobs), 6 cancelled, 7 timeout, 8 already watched |
-| `pkg` | a release resolvable from its registry. PyPI: the JSON API serves `name/version` and the simple index (PEP 691 JSON) lists a file of it; npm: the packument lists the version; ghcr: the registry serves the tag's manifest with an anonymous pull token, else `docker manifest inspect` when the token is refused. Polls back off by 1.5x up to `--max-interval`. `AGENT_WAIT_PYPI`, `AGENT_WAIT_NPM` and `AGENT_WAIT_GHCR` override the registry URLs. | 0 published, 1 error, 7 timeout, 8 already watched |
-| `pid` | a process to exit, by a `pidfd` (falling back to `/proc` polling), so nothing matches its own command line | 0 exited (or was not running), 1 error, 7 timeout, 8 already watched |
-| `cmd` | a command run with stdout and stderr in one log, stdin closed, in its own process group; prints the log's last `--tail` lines on exit. The default log is `<dir>/agent-wait/<time>-<pid>-<name>.log` in the first of `build`, `logs`, `.cache`, `tmp`, `.agent-wait` the cwd's repo ignores, else in its git directory, else under `$TMPDIR` | the command's own exit code; 124 timeout (the group gets TERM, then KILL); 127 not runnable; 8 already watched (same `--log`) |
+| `pr` | a PR's checks (check runs and commit statuses of its head) and mergeability. A conflict ends the wait at once, even while checks run; checks that have not appeared are waited for up to `--settle`. `--merge` merges with `gh pr merge --match-head-commit <sha> --delete-branch`, so a commit pushed after the checks passed is never merged unchecked; a new head restarts the wait. After the merge it prunes the PR's branch in the current checkout with `worktree_prune.prune(only=...)`: its linked worktree and local branch once origin holds the squash, and fast-forwards the default branch, unless the checkout's `origin` is not the PR's repo. A PR merged by someone else ends the wait with 0. | 0 merged, or ready without `--merge`; 1 error or merge failed; 2 checks failed; 3 conflict; 4 behind; 5 blocked (review, draft); 6 closed; 7 timeout; 8 already watched; 9 stalled; 10 orphaned |
+| `run` | an Actions run by id; `workflow@ref`, the run of that workflow file for the commit `ref` names (a branch or tag resolved to its head); with `--latest`, the newest run of the workflow (on the branch after `@`), or of the repo with no target. A run not listed yet is waited for up to `--settle`. | 0 success (or skipped/neutral), 1 error, 2 failed (names the failed jobs), 6 cancelled, 7 timeout, 8 already watched, 9 stalled, 10 orphaned |
+| `issue` | an issue or PR to close (`--until closed`, the default), to get a comment newer than the first poll (`comment`, by `--from` only if given), an assignee (`assigned`) or a label (`label:NAME`, any case) | 0 condition met, 1 error, 6 closed before the condition, 7 timeout, 8 already watched, 10 orphaned |
+| `review` | `--until approved`: the PR's decision (each reviewer's latest approving or change-requesting review) is approval; `changes`: a new review requesting changes; `comment` (default): a new review, PR comment or review comment. `--from` limits new items to one login. | 0 the awaited review, 1 error, 2 the opposite decision arrived (changes requested while waiting for approval, or approval while waiting for changes), 6 the PR closed or merged first, 7 timeout, 8 already watched, 10 orphaned |
+| `release` | a release for the tag that is published (drafts are invisible until then) with an uploaded asset matching every `--asset` glob | 0 published, 1 error, 7 timeout, 8 already watched, 10 orphaned |
+| `pkg` | a release resolvable from its registry. PyPI: the JSON API serves `name/version` and the simple index (PEP 691 JSON) lists a file of it; npm: the packument lists the version; ghcr: the registry serves the tag's manifest with an anonymous pull token, else `docker manifest inspect` when the token is refused. Polls back off by 1.5x up to `--max-interval` and the heartbeat. `AGENT_WAIT_PYPI`, `AGENT_WAIT_NPM` and `AGENT_WAIT_GHCR` override the registry URLs. | 0 published, 1 error, 7 timeout, 8 already watched, 10 orphaned |
+| `pid` | a process to exit, by a `pidfd` (falling back to `/proc` polling), the PID tied to its start time so a reused PID is not mistaken for it | 0 exited (or was not running), 1 error, 7 timeout, 8 already watched, 10 orphaned |
+| `cmd` | a command run with stdout and stderr in one log, stdin closed, in its own process group; prints the log's last `--tail` lines on exit. The default log is `<dir>/agent-wait/<time>-<pid>-<name>.log` in the first of `build`, `logs`, `.cache`, `tmp`, `.agent-wait` the cwd's repo ignores, else in its git directory, else under `$TMPDIR` | the command's own exit code; 124 timeout (the group gets TERM, then KILL); 127 not runnable; 8 already watched (same `--log`); 10 orphaned |
+
+Every kind exits 143 when stopped by SIGTERM (`agent-wait stop`). The last
+stdout line is `agent-wait: <OUTCOME>: <target>: <what to do next>`.
+
+### Polling and progress
+
+All kinds share `watch_core.py`: a kind supplies one `check()` per poll,
+returning what it saw (a stable key, the printed text, and a verdict once the
+wait is over); the core prints, records, times out and maps the verdict to the
+exit code. Progress goes to stderr as `[HH:MM +age] <label> <text>`, printed
+at once when the key changes and at least every `--heartbeat` seconds
+otherwise, e.g.
+
+    [12:30 +14m] pr#48 waiting on e2e (in_progress 11m, job limit 30m); 5/6 passed
+
+The GitHub kinds read REST resources through `gh api -i`, keeping each
+path's ETag and asking again with `If-None-Match`, so an unchanged resource
+costs a 304. A failed poll that is worth retrying (no HTTP answer, a 5xx, a
+429, an exhausted rate limit, a `gh` hung past 120s) is retried, shown as
+`poll failed (n/10)`, and ends the wait with 1 after ten in a row; any other
+HTTP error ends it at once.
+
+### Stalls
+
+`pr` and `run` end with 9 (`STALLED`), naming the job, its URL and why, when
+a wait cannot finish by itself:
+
+- a check or job queued (or waiting) longer than `--queue-limit`, counted
+  from when this watcher first saw it queued: no runner picked it up;
+- a check or job in progress longer than its job's `timeout-minutes` plus
+  `--stall-grace`. The limit is read once per workflow file and commit with
+  `gh api repos/O/R/contents/<workflow path>?ref=<head sha>`, from the run a
+  check's URL names, matching the job by id, `name:`, a matrix name
+  (`name (args)`) or a reusable workflow's `caller / job`; GitHub's default
+  of 360 minutes applies otherwise, and to checks from other apps. Parsing
+  the workflow file needs PyYAML (`python3-yaml`).
+
+A stalled target needs a runner, a cancel or a fix, not a longer timeout.
+
+### Watcher records
+
+Each watcher keeps a JSON record in `$XDG_RUNTIME_DIR/agent-wait/` (else
+`/tmp/agent-wait/`), named by kind and target: pid, process start time,
+host (hostname and boot id), kind, target, repo, cwd, command, start time,
+last heartbeat and last state, rewritten on every progress line. A second
+watcher on the same target exits 8 naming the live one's pid, age and last
+heartbeat. Records are judged on every invocation, under a short `flock` of
+the directory: one whose pid is gone, or whose pid now belongs to another
+process (its start time differs), is removed; a record from another host
+sharing the directory is kept while its heartbeat is younger than three beats
+and a minute. A crashed watcher therefore never blocks the next one.
+
+`agent-wait list` prints the live watchers (pid, age, time since the last
+heartbeat, label, last state; `--json` for the records). `agent-wait stop`
+takes a pid, or a kind and target as given or as labelled (`pr 48`, `pr#48`,
+a URL), sends SIGTERM, then SIGKILL after `--grace` seconds, and removes the
+record; it refuses a watcher on another host.
+
+### Orphans
+
+A watcher exits 10 (`ORPHANED`) when nothing is left to hear its exit:
+
+- its parent exits. The kernel signals it (`prctl(PR_SET_PDEATHSIG)`), and
+  each poll compares the parent pid and start time, which also covers a
+  platform without the signal. A signal while the parent lives (a parent
+  thread ending) is ignored.
+- the session above it exits: the nearest ancestor at start that is not a
+  shell or a wrapper (`bash`, `sh`, `timeout`, `nohup`, `env`, ...), such as
+  the agent's own process, is checked each poll.
+
+Under Claude's Bash tool with `run_in_background` the parent is the tool's
+`bash -c` wrapper, which lives as long as the task, and the session is
+Claude, so the watcher runs until its target finishes. A watcher started to
+outlive its shell -- under `nohup`, with `&` from a non-interactive shell
+(SIGINT ignored), or under `setsid` -- watches only the session.
 
 Adding a kind is one registry entry in `policy.json` and one `wait_<kind>`
-function in `SUBCOMMANDS`; `tools/test_agent_wait.py` fails until the two agree
-on the names and exit codes.
+function in `SUBCOMMANDS` (a GitHub kind: a `gh_kinds.Target` with a
+`check()`); `tools/test_agent_wait.py` fails until the two agree on the names
+and exit codes.
 
 ## pr-wait
 
-`tools/pr_wait.py`, installed as `/usr/local/bin/pr-wait` and imported by
-`agent-wait pr`: waits for a GitHub pull request, and optionally merges it.
-It is kept for compatibility; `agent-wait pr` is the same wait plus the
-cleanup after a merge. Start it with the Bash tool's `run_in_background`; the
-harness reports its exit.
-
-    pr-wait [-R OWNER/REPO] [--merge] [--method squash|merge|rebase]
-            [--timeout 3600] [--interval 30] [--settle 120] PR
-
-Each poll reads the PR's state, mergeability, merge state and check rollup with
-`gh pr view`. It logs a progress line whenever that summary changes, and at
-least every few minutes, and ends with one line
-`pr-wait: <OUTCOME>: <url>: <what to do next>`.
-
-| Exit | Outcome | Next step |
-| --- | --- | --- |
-| 0 | `MERGED`, or `READY` without `--merge` | none |
-| 1 | `ERROR`, `MERGE_FAILED` | read gh's error |
-| 2 | `CHECKS_FAILED` | fix the named checks, push, rerun |
-| 3 | `CONFLICT` | rebase onto the base, force-push, rerun |
-| 4 | `BEHIND` | `gh pr update-branch` or rebase, rerun |
-| 5 | `BLOCKED` (review required, draft, ...) | satisfy the requirement, rerun |
-| 6 | `CLOSED` | reopen |
-| 7 | `TIMEOUT` | rerun, or investigate the stuck check |
-| 8 | `ALREADY_WATCHING` | wait for the running pr-wait |
-
-A conflict ends the wait at once, even while checks are pending, since the PR
-cannot merge until it is rebased. Checks that have not appeared yet are waited
-for up to `--settle` seconds. `--merge` merges with
-`gh pr merge --match-head-commit <sha> --delete-branch`, so a commit pushed after
-the checks passed is never merged unchecked; a new head restarts the wait. One
-pr-wait per PR: a `flock` on `$XDG_RUNTIME_DIR` (else `/tmp`)
-`/pr-wait/<owner>-<repo>-<number>.lock` makes a second exit with code 8.
+`/usr/local/bin/pr-wait` runs `tools/pr_wait.py`, which is `agent-wait pr`
+with the same arguments, exit codes and cleanup after a merge, printing
+`pr-wait:` lines. It shares `agent-wait pr`'s record, so the two exclude each
+other.
 
 ## mine_commands.py
 
@@ -99,8 +155,13 @@ keep it in the gitignored `build/` and copy only chosen examples into tests.
 
 ## Test
 
-    cd tools && pytest -n auto --cov=pr_wait --cov=agent_wait --cov=mine_commands
+    cd tools && pytest -n auto --cov=pr_wait --cov=agent_wait --cov=gh_kinds \
+        --cov=watch_core --cov=mine_commands
+    cd tools && AGENT_WAIT_SMOKE=1 pytest test_smoke_github.py
 
-The `agent-wait` tests run a fake `gh` on `PATH`, a local HTTP registry and real
-child processes.
+The `agent-wait` tests run a scripted fake `gh` on `PATH` (HTTP status, ETag
+and 304 replies per API path), a fake clock, a local HTTP registry and real
+process trees for the orphan cases. `test_smoke_github.py`, skipped unless
+`AGENT_WAIT_SMOKE=1`, runs the GitHub kinds with the real `gh` against
+finished public targets in anarkiwi/agent-guards, read-only.
 

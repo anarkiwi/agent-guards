@@ -22,7 +22,7 @@ stdin and prints a `deny` decision or nothing.
 | `durable_comments.py` | `git commit` whose comments carry a measurement, a percentage, a date, or the story of an earlier version, early, where predictable |
 | `worktree_guard.py` | a git worktree outside the repo it belongs to |
 | `docker_mount_guard.py` | `docker run -v` with a missing source under `/scratch` |
-| `wait_guard.py` | hand-rolled waits and checks the waiter registry replaces (`gh pr merge`, `gh run watch`, `gh ... --watch`, `watch`, probes polled in a loop or after a `sleep`), a state-changing command piped into `tail`/`grep` without `pipefail`, `agent-wait` outside the background in Claude, sleeping loops with no `timeout`, `inotifywait` on NFS |
+| `wait_guard.py` | hand-rolled waits and checks the waiter registry replaces (`gh pr merge`, `gh run watch`, `gh ... --watch`, `watch`, probes polled in a loop or after a `sleep`), a PID found by `pgrep -f`/`pidof`/`ps \| grep` for a PID wait, a wait on a waiter, a state-changing command piped into `tail`/`grep` without `pipefail`, `agent-wait` outside the background in Claude, sleeping loops with no `timeout`, `inotifywait` on NFS |
 | `worktree_prune.py` | nothing: on SessionStart, removes branches and worktrees already merged upstream |
 
 See [docs/guards.md](docs/guards.md), including the
@@ -30,12 +30,16 @@ See [docs/guards.md](docs/guards.md), including the
 
 ## Tools
 
-`agent-wait <pr|run|pkg|pid|cmd> ...` waits for one thing outside the shell (a
-PR, an Actions run, a published package, a process, a long command), bounded,
-one watcher per target, and exits with a code naming the outcome. The kinds
-and the hand-rolled waits each replaces are the `waiters` registry in
-[policy.json](policy.json), which also drives `wait_guard.py` and the
-directives. `pr-wait` remains as an alias of `agent-wait pr` without cleanup.
+`agent-wait <pr|run|issue|review|release|pkg|pid|cmd> ...` waits for one thing
+outside the shell (a PR, an Actions run, an issue, a review, a release, a
+published package, a process, a long command), bounded, one watcher per
+target, with a heartbeat at least every minute, and exits with a code naming
+the outcome, including stalled (a job queued with no runner or past its
+timeout) and orphaned (its parent or session gone). `agent-wait list` and
+`agent-wait stop` show and end live watchers. The kinds and the hand-rolled
+waits each replaces are the `waiters` registry in [policy.json](policy.json),
+which also drives `wait_guard.py` and the directives. `pr-wait` is
+`agent-wait pr` under its old name.
 `tools/mine_commands.py` extracts shell calls from session logs and reports
 which the guards deny. See [docs/tools.md](docs/tools.md).
 
@@ -57,6 +61,7 @@ opencode runs the guards through the plugin in `adapters/opencode/`. Merging a
 
     cd guards && pytest -n auto
     cd tools && pytest -n auto
+    cd tools && AGENT_WAIT_SMOKE=1 pytest test_smoke_github.py
     cd fleet && pytest -n auto
     cd render && pytest -n auto
     cd adapters/opencode && node --test guards.test.js
