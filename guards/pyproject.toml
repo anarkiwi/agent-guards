@@ -10,4 +10,4 @@ disable = ["missing-function-docstring", "missing-module-docstring"]
 
 [tool.pysayme]
 roots = ["."]
-dists = ["pygments"]
+dists = ["pygments", "packaging", "pyyaml"]

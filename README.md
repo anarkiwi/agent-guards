@@ -18,7 +18,8 @@ stdin and prints a `deny` decision or nothing.
 | `ref_transaction.py` | git reference-transaction hook (authoritative): any ref update moving a branch or `HEAD` onto new commits that fail those checks, `--no-verify`, cherry-pick, revert, am, rebase and plumbing included |
 | `git_wrapper.py` | `/usr/local/bin/git`: a command run with `core.hooksPath` overridden, config writes and aliases that would skip the hooks, `--no-verify`, judged on the expanded argv |
 | `hook_bypass_guard.py` | early feedback on commands skipping or replacing the commit hooks: `--no-verify`, `git commit -n`, `core.hooksPath` writes, bypassing aliases, `GIT_CONFIG_*` |
-| `format_check.py` | `git commit` whose content fails `black` (Python) or `clang-format` (C/C++), early, where predictable |
+| `format_check.py` | `git commit` whose content fails `black` (Python, at the version CI runs) or `clang-format` (C/C++), early, where predictable |
+| `tool_version_guard.py` | `black` or `pylint` run at a version other than the one the repo's CI runs over the same paths (`format_check.py` applies the same check to `black` at commit time) |
 | `durable_comments.py` | `git commit` whose comments carry a measurement, a percentage, a date, or the story of an earlier version, early, where predictable |
 | `worktree_guard.py` | a git worktree outside the repo it belongs to |
 | `docker_mount_guard.py` | `docker run -v` with a missing source under `/scratch` |

@@ -192,3 +192,37 @@ def test_known_commit_reported_beside_an_unknown_one(repo, monkeypatch, capsys):
 def test_expanded_directory_without_a_commit_allowed(repo, monkeypatch, capsys):
     stage(repo, "bad.py", BAD_PY)
     assert run(bash('cd "$(cat pathfile)" && ls && git status', repo), monkeypatch, capsys) == ""
+
+
+def ci_pins_black(repo, version):
+    workflow = repo / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(
+        f"jobs:\n  j:\n    steps:\n      - run: pip install black=={version} && black --check .\n"
+    )
+
+
+def test_black_other_than_ci_denied_without_running_it(repo, monkeypatch, capsys):
+    ci_pins_black(repo, "1.0")
+    monkeypatch.setattr(format_check, "check", lambda *_args: pytest.fail("black ran"))
+    stage(repo, "good.py", GOOD_PY)
+    detail = reason(run(bash("git commit -m wip", repo), monkeypatch, capsys))
+    assert "good.py: black " in detail and "uses black 1.0" in detail
+    assert detail.endswith("Fix: pip install black==1.0")
+
+
+def test_black_version_fix_comes_before_path_fixes(repo, monkeypatch, capsys):
+    ci_pins_black(repo, "1.0")
+    stage(repo, "good.py", GOOD_PY)
+    stage(repo, "bad.cc", BAD_CC)
+    detail = reason(run(bash("git commit -m wip", repo), monkeypatch, capsys))
+    assert detail.endswith("Fix: pip install black==1.0 && clang-format -i bad.cc")
+
+
+def test_black_matching_ci_runs_the_format_check(repo, monkeypatch, capsys):
+    ci_pins_black(repo, format_check.ci_versions.installed(("black",)))
+    stage(repo, "good.py", GOOD_PY)
+    stage(repo, "bad.py", BAD_PY)
+    detail = reason(run(bash("git commit -m wip", repo), monkeypatch, capsys))
+    assert "bad.py: black would reformat it" in detail
+    assert "good.py" not in detail

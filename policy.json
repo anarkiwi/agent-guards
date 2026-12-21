@@ -21,7 +21,7 @@
       },
       {
         "class": "shell",
-        "guards": ["hook_bypass_guard", "format_check", "durable_comments", "worktree_guard", "docker_mount_guard", "wait_guard"]
+        "guards": ["hook_bypass_guard", "format_check", "tool_version_guard", "durable_comments", "worktree_guard", "docker_mount_guard", "wait_guard"]
       }
     ],
     "SessionStart": [
