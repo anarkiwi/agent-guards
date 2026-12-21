@@ -257,6 +257,17 @@ Local uncommitted files and generated inputs outside the snapshot are unavailabl
 The repository's own pre-push hook receives the original arguments and input
 after these checks pass.
 
+### Pylint on push
+
+For added or modified Python files the hook runs local `pylint` once per
+matching CI working directory in the outgoing snapshot. The deepest matching
+directory wins. It checks the detected CI version first. Install the project
+dependencies and Pylint in the active environment. Repositories without a
+recognized Pylint step skip this check. Scope follows the working directory,
+including its descendants. The hook uses discovered Pylint configuration and
+does not replay workflow flags or shell commands. Pylint configuration can
+load plugins, so only push trusted trees.
+
 ## hook_bypass_guard.py
 
 Early feedback on a `Bash` command that would skip or replace the commit hooks;

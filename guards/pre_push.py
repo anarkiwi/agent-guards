@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Check new PyPI dependencies and Cargo workspaces affected by outgoing branches."""
+"""Check dependencies, Python files and Cargo workspaces on outgoing branches."""
 
 from collections import defaultdict
 import os
@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 
+import ci_versions
 import commits
 import pypi_check
 import pypi_inputs
@@ -44,7 +45,7 @@ def baseline(tip, old, remote):
 
 def changed_inputs(base, tip):
     """Read object names without consulting the index or the working tree."""
-    patterns = [f":(glob)**/{name}" for name in (*INPUTS, *pypi_inputs.INPUTS)]
+    patterns = [f":(glob)**/{name}" for name in ("*.py", *INPUTS, *pypi_inputs.INPUTS)]
     raw = git("diff", "--raw", "--no-abbrev", "--no-renames", "-z", base, tip, "--", *patterns)
     fields = raw.split(b"\0")
     for entry, name in zip(fields[::2], fields[1::2]):
@@ -65,7 +66,10 @@ def updates(data, remote):
             if any(path.match(pattern) for pattern in INPUTS):
                 plans[tip].add(path)
             elif after and before != after:
-                dependencies.add((path, before, after))
+                if path.suffix == ".py":
+                    plans[tip].add(path)
+                else:
+                    dependencies.add((path, before, after))
     if dependencies:
         pypi_check.verify(dependencies)
     return plans
@@ -94,6 +98,27 @@ def workspaces(root, changes, env):
     return sorted(roots)
 
 
+def lint_python(root, paths, env, tip):
+    """Batch changed files under their closest CI working directory."""
+    directories = {Path(d) for d in ci_versions.directories(root, "pylint")}
+    batches = defaultdict(list)
+    for path in sorted(paths):
+        for parent in path.parents:
+            if parent in directories:
+                batches[parent].append("./" + str(path.relative_to(parent)))
+                break
+    for directory, files in batches.items():
+        mismatch = ci_versions.mismatch(root, str(directory), "pylint")
+        if mismatch:
+            raise ValueError(f"{mismatch.complaint}. {mismatch.fix}")
+        print(
+            f"{tip[:12]} {directory}: pylint ({len(files)} files)",
+            file=sys.stderr,
+            flush=True,
+        )
+        subprocess.run(["pylint", *files], cwd=root / directory, env=env, check=True)
+
+
 def validate(tip, changes):
     """Materialize the outgoing tree with a private index, leaving the checkout alone."""
     target = git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip()
@@ -118,7 +143,10 @@ def validate(tip, changes):
             env={**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")},
             check=True,
         )
-        for workspace in workspaces(root, changes, env):
+        python = {path for path in changes if path.suffix == ".py"}
+        if python:
+            lint_python(root, python, env, tip)
+        for workspace in workspaces(root, changes - python, env):
             locked = ["--locked"] if (workspace / "Cargo.lock").is_file() else []
             for args in (
                 ["fmt", "--all", "--check"],
