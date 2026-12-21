@@ -421,6 +421,21 @@ def test_cmd_default_log_runs_in_the_repo(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out.startswith("hi\n")
 
 
+def test_record_full_pysayme(tmp_path, monkeypatch):
+    root = repo(tmp_path / "project")
+    monkeypatch.chdir(root)
+    commit(
+        root,
+        "pyproject.toml",
+        '[tool.pysayme]\ndists=["pyyaml"]\n[tool.pysayme.allow]\nunused="test"\n',
+        "config",
+    )
+    tree = git(root, "rev-parse", "HEAD^{tree}")
+    assert agent_wait.main(["cmd", "--", "pysayme", "check", "--behaviour"]) == 1
+    with pytest.raises(RuntimeError, match="pysayme failed"):
+        agent_wait.check_results.verified(root / ".git", tree)
+
+
 def test_usage_and_unknown_kinds(capsys):
     assert agent_wait.main(["--help"]) == agent_wait.OK
     text = capsys.readouterr().out
