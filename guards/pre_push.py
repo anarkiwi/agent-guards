@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Check the Cargo workspaces affected by outgoing branch updates."""
+"""Check new PyPI dependencies and Cargo workspaces affected by outgoing branches."""
 
 from collections import defaultdict
 import os
@@ -9,7 +9,9 @@ import sys
 import tempfile
 
 import commits
-from ref_transaction import git, GitError
+import pypi_check
+import pypi_inputs
+from ref_transaction import git, GitError, FILE_MODES
 
 INPUTS = (
     "*.rs",
@@ -24,39 +26,48 @@ INPUTS = (
 )
 
 
-def paths(tip, old, remote):
-    """Compare existing branches directly and new branches against local remote refs."""
-    patterns = [f":(glob)**/{name}" for name in INPUTS]
-    if old.strip("0") and commits.git(".", "cat-file", "-e", old) is not None:
-        raw = git("diff", "--name-only", "--no-renames", "-z", old, tip, "--", *patterns)
-    elif not old.strip("0") and git("for-each-ref", "--count=1", f"refs/remotes/{remote}/"):
-        raw = git(
-            "log",
-            "--format=",
-            "--name-only",
-            "--no-renames",
-            "-z",
-            "--diff-merges=first-parent",
-            tip,
-            "--not",
-            f"--remotes={remote}",
-            "--",
-            *patterns,
+def baseline(tip, old, remote):
+    """Choose the old tip or the first-parent fork of a new branch."""
+    if old.strip("0"):
+        if commits.git(".", "cat-file", "-e", old) is not None:
+            return old
+    elif git("for-each-ref", "--count=1", f"refs/remotes/{remote}/"):
+        history = git(
+            "rev-list", "--boundary", "--first-parent", tip, "--not", f"--remotes={remote}"
+        ).splitlines()
+        if not history:
+            return tip
+        if history[-1].startswith(b"-"):
+            return history[-1][1:].decode()
+    return git("hash-object", "-t", "tree", "--stdin", data=b"").strip().decode()
+
+
+def changed_inputs(base, tip):
+    """Read object names without consulting the index or the working tree."""
+    patterns = [f":(glob)**/{name}" for name in (*INPUTS, *pypi_inputs.INPUTS)]
+    raw = git("diff", "--raw", "--no-abbrev", "--no-renames", "-z", base, tip, "--", *patterns)
+    fields = raw.split(b"\0")
+    for entry, name in zip(fields[::2], fields[1::2]):
+        before, after, old, new, _ = entry.decode().lstrip(":").split()
+        yield Path(os.fsdecode(name)), old if before in FILE_MODES else None, (
+            new if after in FILE_MODES else None
         )
-    else:
-        empty = git("hash-object", "-t", "tree", "--stdin", data=b"").strip().decode()
-        raw = git("diff", "--name-only", "-z", empty, tip, "--", *patterns)
-    for name in raw.split(b"\0"):
-        if name:
-            yield Path(os.fsdecode(name))
 
 
 def updates(data, remote):
     plans = defaultdict(set)
+    dependencies = set()
     for line in data.decode(errors="surrogateescape").splitlines():
         _, tip, destination, old = line.split()
-        if destination.startswith("refs/heads/") and tip.strip("0"):
-            plans[tip].update(paths(tip, old, remote))
+        if not destination.startswith("refs/heads/") or not tip.strip("0"):
+            continue
+        for path, before, after in changed_inputs(baseline(tip, old, remote), tip):
+            if any(path.match(pattern) for pattern in INPUTS):
+                plans[tip].add(path)
+            elif after and before != after:
+                dependencies.add((path, before, after))
+    if dependencies:
+        pypi_check.verify(dependencies)
     return plans
 
 

@@ -212,6 +212,29 @@ one Python start and one `git config` call before the `exec`.
   repo's own hooks; the system `core.hooksPath` still hides a repo's other hooks
   (e.g. `commit-msg`).
 
+## PyPI checks at push
+
+For an existing branch the hook compares the remote tip and outgoing commit.
+For a new branch it follows the first parent to the remote-tracking history.
+If the baseline is unavailable, all declarations in the outgoing tree are new.
+Each changed file is compared as a set of requirements. Reordering or removing
+requirements makes no requests. The check runs before Cargo and never waits
+for a release.
+
+The guard reads static declarations in pyproject.toml (project, extras, build
+and dependency groups), requirements and constraints files, public PyPI entries
+in uv.lock and poetry.lock, and literal pip install commands in Dockerfiles and
+GitHub Actions workflows. Paths, URLs, dynamic operands and explicit custom
+indexes are skipped. External pip configuration and includes are not followed.
+Names assumed public are sent to pypi.org. Keep private packages on explicit
+sources. Every declared alternative is checked independently of local markers.
+
+A project gets one Simple API request per push. At least one non-yanked wheel
+or source distribution must match each new specifier. This checks publication.
+It cannot establish platform compatibility or solve transitive constraints.
+A registry error blocks the push with a separate diagnostic. For a release in
+flight use `agent-wait pkg pypi name==version` before pushing again.
+
 ## Rust checks
 
 The commit formatter runs `rustfmt` on changed Rust blobs with the edition from

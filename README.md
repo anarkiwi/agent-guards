@@ -14,7 +14,7 @@ stdin and prints a `deny` decision or nothing.
 | Guard | Blocks |
 | --- | --- |
 | `min_comments.py` | Python docstring descriptions over 3 lines (PEP 257, sections excluded), or consecutive comment lines |
-| `pre_push.py` | pushes changing Rust sources, manifests, locks or toolchain configuration that fail workspace formatting or Clippy |
+| `pre_push.py` | pushes requiring unavailable PyPI distributions or failing Rust workspace formatting or Clippy |
 | `pre_commit.py`, `pre_merge_commit.py` | git hooks: a commit or merge whose staged content fails the `format_check.py` or `durable_comments.py` checks; then run the repo's own hook |
 | `ref_transaction.py` | git reference-transaction hook (authoritative): any ref update moving a branch or `HEAD` onto new commits that fail those checks, `--no-verify`, cherry-pick, revert, am, rebase and plumbing included |
 | `git_wrapper.py` | `/usr/local/bin/git`: a command run with `core.hooksPath` overridden, config writes and aliases that would skip the hooks, `--no-verify`, judged on the expanded argv |
