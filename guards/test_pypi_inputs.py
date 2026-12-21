@@ -109,3 +109,24 @@ RUN pip install local
 )
 def test_skip(path, text):
     assert not requirements(Path(path), text)
+
+
+@pytest.mark.parametrize(
+    ("filename", "origin"),
+    [
+        ("uv.lock", 'source = {registry="https://pypi.org/simple/"}'),
+        ("poetry.lock", ""),
+    ],
+)
+def test_lockfile(filename, origin):
+    text = f"""
+[[package]]
+name = "published"
+version = "2.4"
+{origin}
+[[package]]
+name = "other"
+version = "7.8"
+source = {{registry="https://example.org", url="https://example.org"}}
+"""
+    assert requirements(Path(filename), text) == {Requirement("published==2.4")}

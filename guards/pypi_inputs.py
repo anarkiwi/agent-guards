@@ -14,6 +14,8 @@ import commits
 
 INPUTS = (
     "pyproject.toml",
+    "uv.lock",
+    "poetry.lock",
     ".github/workflows/*.yml",
     ".github/workflows/*.yaml",
     "Dockerfile",
@@ -64,6 +66,14 @@ def _project(doc):
     ):
         if isinstance(deps, list):
             yield from _parse(deps, omitted)
+
+
+def _locked(doc, poetry):
+    for package in doc.get("package", []):
+        source = package.get("source", {})
+        registry = source.get("url" if poetry else "registry", "")
+        if registry.rstrip("/") == "https://pypi.org/simple" or (poetry and not source):
+            yield Requirement(f"{package['name']}=={package['version']}")
 
 
 def _lines(text):
@@ -132,6 +142,8 @@ def _docker(text):
 def requirements(path: Path, text: str) -> set[Requirement]:
     """Extract declarations that can be checked against public PyPI."""
     try:
+        if path.name in ("uv.lock", "poetry.lock"):
+            return set(_locked(tomllib.loads(text), path.name == "poetry.lock"))
         if path.name == "pyproject.toml":
             return set(_project(tomllib.loads(text)))
         if path.suffix in (".yml", ".yaml"):
