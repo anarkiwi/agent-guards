@@ -268,6 +268,40 @@ including its descendants. The hook uses discovered Pylint configuration and
 does not replay workflow flags or shell commands. Pylint configuration can
 load plugins, so only push trusted trees.
 
+### Reusing full Python checks
+
+Run full checks through the command waiter from the relevant project directory.
+Use the same coverage sources as CI. For example, for a package called `app`:
+
+```sh
+agent-wait cmd -- pytest -n auto --strain --cov=app --cov-branch --cov-context=test --cov-fail-under=0
+agent-wait cmd -- pysayme check --behaviour
+```
+
+Run each waiter in the background. The checkout must match the index before
+and after the check, including untracked files outside Git's ignore rules.
+A clean commit or staged changes work. The waiter recognizes these direct
+commands, including optional quiet, verbose, coverage and xdist auto flags for
+pytest. It skips shell wrappers, test selections and pytest with PYTEST_ADDOPTS.
+Use full-suite pytest defaults in the project's own configuration.
+
+The waiter stores a local verdict and log path under the common Git directory
+in `agent-guards/checks`. Pre-push checks each outgoing branch tree against
+the saved tree, tool executable, Python version, installed distribution versions
+and relevant Python environment settings. A matching failed strain gate
+or full PySayMe finding blocks the push. Rerun the full check successfully
+to replace a failure on the same tree. Missing or stale results pass through.
+External fixtures and changes to installed code without a version bump can
+affect reproducibility. Full CI remains authoritative.
+
+For each directory with `[tool.pysayme]` and no matching full pass, pre-push
+scans changed Python files under the configured roots in the outgoing tree.
+The partial check uses the PySayMe dependency cache and behaviour matching,
+skips test tracing and reports only new matches. It shares a three-second
+budget across all outgoing branches. Timeouts, missing tools and partial
+findings are advisory. A subset can miss duplicates involving untouched
+files. Only push trusted projects because behaviour matching runs code.
+
 ## hook_bypass_guard.py
 
 Early feedback on a `Bash` command that would skip or replace the commit hooks;

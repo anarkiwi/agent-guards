@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 sys.path += [str(HERE), str(HERE.parent / "guards")]
 # pylint: disable=wrong-import-position
 import commits
+import check_results
 import waiters
 import worktree_prune
 import gh_kinds
@@ -309,9 +310,13 @@ class Command:
     def __init__(self, command, log, out, prog):
         self.command, self.log, self.out, self.prog = command, log, out, prog
         self.proc = None
+        self.before = None
+        self.offset = 0
 
     def check(self):
         if self.proc is None:
+            self.before = check_results.start(self.command)
+            self.offset = self.out.tell()
             try:
                 self.proc = subprocess.Popen(  # pylint: disable=consider-using-with
                     self.command,
@@ -326,6 +331,7 @@ class Command:
         code = self.proc.poll()
         if code is None:
             return Seen("running", f"running pid {self.proc.pid}, log {self.log.stat().st_size}B")
+        check_results.finish(self.before, code, self.log, self.offset)
         return Seen(
             f"exited {code}", verdict=Verdict(code, f"EXIT {code}", "full output in the log")
         )

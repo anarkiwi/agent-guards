@@ -8,11 +8,13 @@ import subprocess
 import sys
 import tempfile
 
+import check_results
+import partial_scan
 import ci_versions
 import commits
 import pypi_check
 import pypi_inputs
-from ref_transaction import git, GitError, FILE_MODES
+from ref_transaction import git, FILE_MODES
 
 INPUTS = (
     "*.rs",
@@ -62,12 +64,13 @@ def updates(data, remote):
         _, tip, destination, old = line.split()
         if not destination.startswith("refs/heads/") or not tip.strip("0"):
             continue
+        changes = plans[tip]
         for path, before, after in changed_inputs(baseline(tip, old, remote), tip):
             if any(path.match(pattern) for pattern in INPUTS):
-                plans[tip].add(path)
+                changes.add(path)
             elif after and before != after:
                 if path.suffix == ".py":
-                    plans[tip].add(path)
+                    changes.add(path)
                 else:
                     dependencies.add((path, before, after))
     if dependencies:
@@ -119,7 +122,7 @@ def lint_python(root, paths, env, tip):
         subprocess.run(["pylint", *files], cwd=root / directory, env=env, check=True)
 
 
-def validate(tip, changes):
+def validate(tip, changes, passed, remaining):
     """Materialize the outgoing tree with a private index, leaving the checkout alone."""
     target = git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip()
     env = os.environ.copy()
@@ -146,6 +149,8 @@ def validate(tip, changes):
         python = {path for path in changes if path.suffix == ".py"}
         if python:
             lint_python(root, python, env, tip)
+            if remaining:
+                remaining = partial_scan.scan(root, python, env, passed, remaining)
         for workspace in workspaces(root, changes - python, env):
             locked = ["--locked"] if (workspace / "Cargo.lock").is_file() else []
             for args in (
@@ -159,15 +164,23 @@ def validate(tip, changes):
                 )
                 subprocess.run(["cargo", *args], cwd=workspace, env=env, check=True)
 
+    return remaining
+
 
 def main(argv=None, data=None):
     argv = sys.argv[1:] if argv is None else argv
     data = sys.stdin.buffer.read() if data is None else data
     try:
+        remaining = partial_scan.BUDGET
         for tip, changes in updates(data, argv[0]).items():
+            common = os.fsdecode(
+                git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip()
+            )
+            tree = git("rev-parse", f"{tip}^{{tree}}").decode().strip()
+            passed = check_results.verified(common, tree)
             if changes:
-                validate(tip, changes)
-    except (OSError, subprocess.CalledProcessError, GitError, ValueError) as exc:
+                remaining = validate(tip, changes, passed, remaining)
+    except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as exc:
         print(f"agent-guards pre-push failed: {exc}", file=sys.stderr)
         return 1
     own = commits.own_hook("pre-push", os.getcwd())
