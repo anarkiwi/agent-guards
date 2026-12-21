@@ -789,3 +789,54 @@ def test_job_limits_and_names():
 def test_timestamps():
     assert gh_kinds.timestamp("1970-01-01T00:01:00Z") == 60
     assert gh_kinds.timestamp("") is None and gh_kinds.timestamp("soon") is None
+
+
+def test_guard_update(gh):
+    repo = "anarkiwi/chatgpt"
+    pin = "FROM ghcr.io/anarkiwi/agent-guards:{} AS guards"
+    file = {
+        "filename": "Dockerfile.codex",
+        "status": "modified",
+        "patch": "-" + pin.format("0.9.0") + "\n+" + pin.format("0.14.0"),
+    }
+    data = pull(
+        head={"sha": SHA, "repo": {"full_name": repo}},
+        base={"ref": "main", "sha": NEW},
+        user={"login": "dependabot[bot]"},
+        changed_files=1,
+        additions=1,
+        deletions=1,
+    )
+    compare = f"repos/{repo}/compare/{NEW}...{SHA}"
+    gh.script(
+        (
+            compare,
+            [
+                ok({"files": [f]})
+                for f in [
+                    file,
+                    file,
+                    dict(file, filename="other"),
+                    dict(file, patch="extra"),
+                    dict(file, patch=file["patch"].replace("0.9", "1.0")),
+                ]
+            ],
+        ),
+        (
+            "repos/anarkiwi/agent-guards/releases/latest",
+            [ok({"tag_name": "v0.14.0"}), ok({"tag_name": "v0.15.0"})],
+        ),
+    )
+    api = gh_kinds.Api()
+    assert not gh_kinds.guard_update(api, repo, data, NEW)
+    assert not gh_kinds.guard_update(api, repo, dict(data, changed_files=2), SHA)
+    assert not gh_kinds.guard_update(api, repo, dict(data, user={"login": "other"}), SHA)
+    assert gh_kinds.guard_update(api, repo, data, SHA)
+    for _ in range(4):
+        assert not gh_kinds.guard_update(api, repo, data, SHA)
+
+
+def test_unrelated_pr_never_auto_merged(gh):
+    script_pr(gh, [ok(pull())])
+    assert wait("pr", "7", "--merge", "--guard-update", SHA) == core.BLOCKED
+    assert not any(call[:2] == ["pr", "merge"] for call in gh.calls())
