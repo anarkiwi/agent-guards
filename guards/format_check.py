@@ -1,16 +1,18 @@
 #!/usr/bin/python3
 """PreToolUse guard denying git commits whose content fails a required formatter.
-Checks the bytes the commit would record -- index, worktree or pathspec -- so a
-style failure surfaces here rather than in CI; pre_commit.py runs the same check."""
+Checks the bytes the commit would record -- index, worktree or pathspec -- with the
+formatter version CI runs, so a style failure surfaces here rather than in CI;
+pre_commit.py runs the same check."""
 
 import collections
 import functools
 import subprocess
 import sys
 
+import ci_versions
 import commits
 
-Formatter = collections.namedtuple("Formatter", "name argv trailer fix")
+Formatter = collections.namedtuple("Formatter", "name argv trailer fix per_path", defaults=(True,))
 
 BLACK = Formatter(
     "black",
@@ -66,6 +68,12 @@ def violations(repo, contents):
     found = []
     for path, content in sorted(contents.items()):
         formatter = formatter_for(path)
+        stale = formatter.name in ci_versions.TOOLS and ci_versions.mismatch(
+            repo, path, formatter.name
+        )
+        if stale:
+            found.append((path, formatter._replace(fix=stale.fix, per_path=False), stale.complaint))
+            continue
         complaint = check(repo, formatter, path, content)
         if complaint is not None:
             found.append((path, formatter, complaint))
@@ -77,8 +85,11 @@ def reason(found):
     detail = "; ".join(f"{path}: {complaint}" for path, _, complaint in found)
     fixes = collections.defaultdict(list)
     for path, formatter, _ in found:
-        fixes[formatter.fix].append(path)
-    commands = " && ".join(f"{fix} {' '.join(paths)}" for fix, paths in fixes.items())
+        fixes[formatter.per_path, formatter.fix].append(path)
+    commands = " && ".join(
+        f"{fix} {' '.join(paths)}" if per_path else fix
+        for (per_path, fix), paths in sorted(fixes.items(), key=lambda item: item[0][0])
+    )
     return f"{DIRECTIVE}\nFailures: {detail}\nFix: {commands}"
 
 

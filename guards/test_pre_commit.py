@@ -237,3 +237,15 @@ def test_pre_merge_commit_names_merged_parents_from_reflog_action(
     assert pre_merge_commit.main([]) == status
     err = capsys.readouterr().err
     assert ("agent-guards pre-merge-commit: 1 staged file(s) pass" in err) is (status == 0)
+
+
+def test_black_other_than_ci_fails_the_commit(repo, monkeypatch, capsys):
+    workflow = repo / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(
+        "jobs:\n  j:\n    steps:\n      - run: pip install black==1.0\n      - run: black .\n"
+    )
+    stage(repo, "good.py", GOOD_PY)
+    status, err = run_main(repo, monkeypatch, capsys)
+    assert status == 1
+    assert "uses black 1.0" in err and "Fix: pip install black==1.0" in err

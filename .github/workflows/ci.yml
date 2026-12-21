@@ -15,10 +15,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      # black and clang-format come from apt, as they do in the client images,
-      # so the commit guard and CI agree on formatting.
       - run: sudo apt-get update && sudo apt-get install -y black clang-format
-      - run: pip install pytest pytest-xdist pytest-cov pylint pygments pysayme
+      - run: pip install pytest pytest-xdist pytest-cov pylint pygments pysayme packaging pyyaml
       - run: black --check .
       - run: pylint ./*.py
       - run: >-
@@ -26,7 +24,8 @@ jobs:
           --cov=durable_comments --cov=worktree_guard --cov=worktree_prune
           --cov=docker_mount_guard --cov=wait_guard --cov=pre_commit
           --cov=pre_merge_commit --cov=ref_transaction --cov=git_wrapper
-          --cov=hook_bypass_guard --cov=waiters --cov-fail-under=85
+          --cov=hook_bypass_guard --cov=waiters --cov=ci_versions
+          --cov=tool_version_guard --cov-fail-under=85
       - run: pysayme check --behaviour
 
   tools:
@@ -106,7 +105,7 @@ jobs:
         with:
           node-version: "24"
       - run: sudo apt-get update && sudo apt-get install -y black clang-format
-      - run: pip install pygments
+      - run: pip install pygments packaging pyyaml
       - run: >-
           node --test --experimental-test-coverage --test-coverage-lines=85
           --test-coverage-include=guards.js guards.test.js

@@ -8,6 +8,8 @@ import sys
 
 import pytest
 
+import ci_versions
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 # git hook name -> the guard module its shim runs, as render.py installs them.
 HOOK_MODULES = {
@@ -84,6 +86,26 @@ def project_env_fixture(monkeypatch):
     """Clear the project directory variables, so the host session's never leak into a test."""
     for name in ("CLAUDE_PROJECT_DIR", "AGENT_PROJECT_DIR"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(name="offline", autouse=True)
+def offline_fixture(tmp_path, monkeypatch):
+    """Keep the CI version lookups off the network and out of the real cache, with every
+    memo cleared, so no test depends on the network or on another test."""
+
+    def unreachable(url):
+        raise OSError(f"tests do not fetch {url}")
+
+    monkeypatch.setattr(ci_versions, "download", unreachable)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    for memo in (
+        ci_versions.lookup,
+        ci_versions.ci_version,
+        ci_versions.uses,
+        ci_versions.installed,
+    ):
+        memo.cache_clear()
+    return unreachable
 
 
 def bash(command, cwd):

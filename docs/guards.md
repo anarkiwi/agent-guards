@@ -10,9 +10,11 @@ SessionStart hook that tidies merged branches before the session begins, and
 [Commit enforcement](#commit-enforcement)).
 
 Guards run on the system `python3`, pinned by shebang so a session's activated
-venv does not shadow it; `pygments`, their only third-party dependency, comes
-from apt as `python3-pygments`. `commits.py` is shared parsing imported by the
-guards, so it is installed beside them under its module name.
+venv does not shadow it; their third-party dependencies `pygments`, `yaml` and
+`packaging` come from apt as `python3-pygments`, `python3-yaml` and
+`python3-packaging`. `commits.py` and `ci_versions.py` are shared modules
+imported by the guards, so they are installed beside them under their module
+names.
 
 ## Payloads
 
@@ -268,11 +270,78 @@ formatter under its own path (`--stdin-filename`/`--assume-filename`), so
 where a project ships no `.clang-format`. The deny names each failure and the
 command that fixes them all.
 
-Both formatters are installed from apt in the image, and CI installs the same
-packages so the two agree. A formatter missing from `PATH` is itself a denial —
-per directive, install it rather than skip the check. Unparseable commands,
+Before running `black` on a file, the check asks
+[ci_versions.py](#ci_versionspy) which `black` version the repo's CI runs over
+that path. When the local `black` is another version, or missing, that is the
+file's failure and the fix is `pip install black==<version>`: formatting
+differs between versions, so a pass from the wrong one proves nothing. Where
+CI runs no `black` over the path the local one is used as is. A formatter
+missing from `PATH` is itself a denial — per directive, install it rather than
+skip the check. Unparseable commands,
 non-`Bash` calls, paths outside a repo, unknown suffixes and commits whose
 content cannot be predicted fall through to *allow*, for the hook to check.
+
+## tool_version_guard.py
+
+Enforces that `black` and `pylint` run locally at the version CI runs, so a
+check that passes here passes in CI. Walks the `Bash` command with the same
+parsing as the other guards (`cd`, `pushd`/`popd`, `env -C`, wrappers, command
+lists) and finds each run of `black` or `pylint`, by name, by path or as
+`python -m black|pylint`. Its operands are resolved against the cwd and cut
+back to their nearest existing ancestor, so `pylint ./*.py` lands in its
+directory; with no operand the cwd is the target. A directory target also
+covers every directory inside it that CI runs the tool over, so `black .` at a
+repo root is judged against each CI job's version.
+
+For each target inside a git repo, [ci_versions.py](#ci_versionspy) gives CI's
+version and the local one comes from the same command with `--version`. The
+deny names each target, the local and CI versions, the workflow job and
+install command they come from, and `pip install <tool>==<version>`. A run with
+`--version` or `--help`, a run after the same command installs the tool, a
+target outside a repo or outside every CI job's directories, and a directory
+changed to through a shell expansion are allowed.
+
+## ci_versions.py
+
+Resolves the version of `black` or `pylint` a repo's CI runs over a
+repo-relative path, from `.github/workflows/*.yml|*.yaml`:
+
+- **Jobs.** Each step's commands are split with `commits.segments()` and
+  `commits.unwrap()`. A step running the tool (`black`, `pylint`,
+  `python -m ...`) covers its working directory: the step's
+  `working-directory`, else the job's then the workflow's
+  `defaults.run.working-directory`, else the root. The version is that of the
+  job's latest install of the tool before the step. Among the steps covering a
+  path the deepest directory wins; steps at the same depth that disagree are
+  reported together, since no one local version matches both.
+- **pip.** `pip`, `pip3`, `python -m pip`, `uv pip`, `uv tool` and `pipx`
+  `install`, with requirement arguments, `-r` and `-c` files (nested files
+  relative to their own), local projects (`.`, `-e .[dev]`, `path[extra]`:
+  `[project]` dependencies and the named extras, self-references followed)
+  and `--group` (`[dependency-groups]`, `include-group` followed). Specifiers
+  are combined with `packaging`; a single `==` pin is the version, otherwise
+  it is the newest release on PyPI the specifiers allow that is neither yanked
+  nor a pre-release (unless a specifier asks for one).
+- **apt.** `apt-get`/`apt install <tool>` on an `ubuntu-*` runner: the newest
+  upstream version (epoch and Debian revision stripped) Launchpad publishes in
+  that runner's Ubuntu series, `ubuntu-latest` read from the
+  `actions/runner-images` README. `<tool>=<version>` is a pin. Other runners
+  are not modelled and impose nothing.
+- **Actions and pre-commit.** `psf/black@<ref>` takes `with.version` or a
+  version ref (`stable` is the newest PyPI release) and covers `with.src`.
+  `pre-commit/action` or `pre-commit run` covers the root at the `rev` of the
+  `psf/black`, `psf/black-pre-commit-mirror` or `pylint-dev/pylint` (`PyCQA`)
+  hooks in `.pre-commit-config.yaml`.
+
+Lookups use a generic `agent-guards` User-Agent and are cached in
+`$XDG_CACHE_HOME/agent-guards/ci_versions.json` (default `~/.cache`) for a
+day; without the network a stale entry is used. With neither, the version is
+unresolved and the check fails closed with a message saying so; workflow
+parsing, lookups and local versions are memoized per process. A tool CI
+installs in a way not modelled imposes nothing. Without `yaml` or `packaging`
+importable, a repo with workflows fails closed with the apt install command.
+
+    python3 guards/ci_versions.py [REPO]    # CI's version per tool and directory
 
 ## durable_comments.py
 
@@ -553,6 +622,7 @@ its module name: that directory is the script directory, so it is on
         --cov=durable_comments --cov=worktree_guard --cov=worktree_prune \
         --cov=docker_mount_guard --cov=wait_guard --cov=pre_commit \
         --cov=pre_merge_commit --cov=ref_transaction --cov=git_wrapper \
-        --cov=hook_bypass_guard --cov=waiters --cov-fail-under=85
+        --cov=hook_bypass_guard --cov=waiters --cov=ci_versions \
+        --cov=tool_version_guard --cov-fail-under=85
 
 `black --check .` and `pylint` also run in CI (`.github/workflows/ci.yml`).
