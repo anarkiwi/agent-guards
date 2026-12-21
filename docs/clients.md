@@ -7,6 +7,16 @@ the absolute paths the clients install them at. Each client Dockerfile names
 it in a `FROM` line, so dependabot's docker ecosystem raises the version in
 every client the way it raises a base image.
 
+## Client pin updates
+
+Each client runs Dependabot for Docker images. On a successful client CI
+run the trusted default branch invokes `agent-wait pr NUMBER --merge
+--guard-update SHA` with the tested commit. The waiter verifies the PR
+author, client repository, target branch, single Dockerfile edit and latest
+published agent-guards release before merging. Other changes stay manual.
+The job needs read access to checks and statuses and write access to the
+client's contents and pull requests. It never checks out the proposed code.
+
 ## policy.json
 
 The one statement of which guard runs on which event. `events.PreToolUse` is a

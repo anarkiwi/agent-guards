@@ -361,6 +361,45 @@ def locate_pull(args, api):
     return repo, str(json.loads(proc.stdout)["number"])
 
 
+CLIENTS = {
+    "anarkiwi/claude": "Dockerfile.claude",
+    "anarkiwi/chatgpt": "Dockerfile.codex",
+    "anarkiwi/openagent": "Dockerfile.opencode",
+}
+GUARD_PIN = re.compile(r"FROM ghcr\.io/anarkiwi/agent-guards:(\d+\.\d+\.\d+) AS guards")
+
+
+def guard_update(api, repo, pull, expected):
+    """Allow only the tested Dependabot commit replacing one client pin."""
+    head = pull["head"]
+    if not (
+        repo in CLIENTS
+        and head["sha"] == expected
+        and head["repo"]["full_name"] == repo
+        and pull["base"]["ref"] == "main"
+        and pull["user"]["login"] == "dependabot[bot]"
+        and pull["changed_files"] == pull["additions"] == pull["deletions"] == 1
+    ):
+        return False
+    files = api.get(f"repos/{repo}/compare/{pull['base']['sha']}...{expected}")["files"]
+    if len(files) != 1 or files[0]["filename"] != CLIENTS[repo] or files[0]["status"] != "modified":
+        return False
+    changes = [
+        line for line in files[0].get("patch", "").splitlines() if line.startswith(("-", "+"))
+    ]
+    if len(changes) != 2 or [line[0] for line in changes] != ["-", "+"]:
+        return False
+    old, new = (GUARD_PIN.fullmatch(line[1:]) for line in changes)
+    if (
+        not old
+        or not new
+        or tuple(map(int, old[1].split("."))) >= tuple(map(int, new[1].split(".")))
+    ):
+        return False
+    release = api.get("repos/anarkiwi/agent-guards/releases/latest")
+    return release["tag_name"] == f"v{new[1]}"
+
+
 class PullRequest(Target):
     """`agent-wait pr`: a PR's checks and mergeability, and optionally its merge."""
 
@@ -469,6 +508,14 @@ class PullRequest(Target):
         counts, failed, pending = tally(checks)
         verdict = self.decide(pull, counts, failed)
         if verdict and verdict.outcome == "READY" and self.args.merge:
+            if self.args.guard_update and (
+                not counts["passed"]
+                or not guard_update(self.api, self.repo, pull, self.args.guard_update)
+            ):
+                return Seen(
+                    "blocked",
+                    verdict=Verdict(core.BLOCKED, "BLOCKED", "not the tested agent-guards bump"),
+                )
             verdict = None
             if self.merged_head != head:
                 self.merged_head = head
@@ -498,6 +545,9 @@ def wait_pr(argv, prog="agent-wait"):
     parser.add_argument("pr", help="PR number, branch or URL")
     add_github(parser, stalls=True)
     parser.add_argument("--merge", action="store_true", help="merge once ready")
+    parser.add_argument(
+        "--guard-update", metavar="SHA", help="only merge this tested Dependabot client pin update"
+    )
     parser.add_argument("--method", choices=METHODS, default="squash", help="merge method")
     parser.add_argument("--settle", type=float, default=SETTLE, help="seconds for checks to appear")
     add_common(parser)
