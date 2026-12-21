@@ -79,3 +79,50 @@ def test_real_push_rejected(stack, tmp_path):
     result = sh("git push origin main", stack)
     assert result.returncode != 0
     assert "pre-push failed" in result.stderr
+
+
+def test_pylint_snapshot(workspace, capfd):
+    base = commit(workspace, "README", "base")
+    (workspace / ".github/workflows").mkdir(parents=True)
+    stage(
+        workspace,
+        ".github/workflows/test.yml",
+        """
+jobs:
+  lint:
+    steps:
+      - working-directory: lib
+        run: pylint .
+""",
+    )
+    stage(workspace, "other.py", "invalid syntax")
+    good = commit(workspace, "lib/example.py", '"""Module."""\n')
+    bad = commit(workspace, "lib/example.py", '"""Module."""\nprint(missing)\n')
+    stage(workspace, "lib/example.py", '"""Module."""\n')
+    assert pre_push.main(["origin"], update(bad, good)) == 1
+    out, err = capfd.readouterr()
+    assert "undefined-variable" in out
+    assert "cargo" not in err
+    assert pre_push.main(["origin"], update(good, base)) == 0
+    git(workspace, "rm", "-f", "lib/example.py")
+    deleted = commit(workspace, "other.py", "still invalid syntax")
+    assert pre_push.main(["origin"], update(deleted, bad)) == 0
+
+
+def test_pylint_version(repo, monkeypatch, capfd):
+    monkeypatch.chdir(repo)
+    (repo / ".github/workflows").mkdir(parents=True)
+    stage(
+        repo,
+        ".github/workflows/test.yml",
+        """
+jobs:
+  lint:
+    steps:
+      - run: pip install pylint==1.2.3
+      - run: pylint .
+""",
+    )
+    tip = commit(repo, "example.py", '"""Module."""\n')
+    assert pre_push.main(["origin"], update(tip)) == 1
+    assert "pylint==1.2.3" in capfd.readouterr().err
