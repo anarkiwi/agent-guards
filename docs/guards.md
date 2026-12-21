@@ -208,9 +208,31 @@ one Python start and one `git config` call before the `exec`.
   checks the fetched commits, since no ref held them before; unformatted
   upstream work fetched that way is refused. Fetch into remote-tracking refs
   and branch from there instead.
-- Only `pre-commit`, `pre-merge-commit` and `reference-transaction` chain to the
+- Only `pre-commit`, `pre-merge-commit`, `pre-push` and `reference-transaction` chain to the
   repo's own hooks; the system `core.hooksPath` still hides a repo's other hooks
-  (`commit-msg`, `pre-push`...).
+  (e.g. `commit-msg`).
+
+## Rust checks
+
+The commit formatter runs `rustfmt` on changed Rust blobs with the edition from
+the local Cargo manifest, including workspace inheritance. Install Rust with
+the rustfmt and clippy components in the client. Missing tools block checks.
+
+`pre_push.py` handles branch updates. It compares existing tips directly and
+uses commits outside the remote-tracking refs for new branches. With no
+tracking refs or an unavailable old object it checks all Rust inputs in the tip.
+Tag pushes and deletions skip the build. Changes to Rust sources, Cargo manifests
+or locks, Cargo config, rustfmt config or Rust toolchain files trigger checks.
+
+The hook checks out the outgoing tree with a private index and asks Cargo to
+locate the affected workspaces. It runs `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` once per workspace,
+adding `--locked` when a lockfile is tracked. Cargo build outputs persist under
+the common Git directory in `agent-guards/target`. Cargo can execute build
+scripts and fetch dependencies, so push only trusted code from these clients.
+Local uncommitted files and generated inputs outside the snapshot are unavailable.
+The repository's own pre-push hook receives the original arguments and input
+after these checks pass.
 
 ## hook_bypass_guard.py
 

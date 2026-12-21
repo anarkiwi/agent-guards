@@ -16,10 +16,10 @@ diff -r "$work/expected/usr" "$work/image/usr"
 (cd "$work/image" && find usr -type f -printf '%m %p\n' | sort) > "$work/image.modes"
 diff "$work/expected.modes" "$work/image.modes"
 lib="$work/image/usr/local/lib/agent-guards"
-for hook in pre-commit pre-merge-commit reference-transaction; do
+for hook in pre-commit pre-merge-commit pre-push reference-transaction; do
     test -x "$lib/git-hooks/$hook"
 done
-for module in pre_commit pre_merge_commit ref_transaction git_wrapper commits; do
+for module in pre_commit pre_merge_commit pre_push ref_transaction git_wrapper commits; do
     test -x "$lib/$module.py"
 done
 test -x "$lib/git-wrapper"

@@ -226,3 +226,39 @@ def test_black_matching_ci_runs_the_format_check(repo, monkeypatch, capsys):
     detail = reason(run(bash("git commit -m wip", repo), monkeypatch, capsys))
     assert "bad.py: black would reformat it" in detail
     assert "good.py" not in detail
+
+
+def test_rust_index_and_workspace_edition(repo, monkeypatch, capsys):
+    (repo / "Cargo.toml").write_text('[workspace.package]\nedition = "2021"\n')
+    (repo / "app").mkdir()
+    (repo / "app/Cargo.toml").write_text('[package]\nname = "app"\nedition.workspace = true\n')
+    stage(repo, "app/lib.rs", "async fn f(){}\n")
+    (repo / "app/lib.rs").write_text("async fn f() {}\n")
+    detail = reason(run(bash("git commit -m wip", repo), monkeypatch, capsys))
+    assert "Fix: rustfmt --edition 2021 app/lib.rs" in detail
+    assert run(bash("git commit -am wip", repo), monkeypatch, capsys) == ""
+
+
+def test_rust_nested_config(repo):
+    (repo / "src").mkdir()
+    (repo / "src/rustfmt.toml").write_text("hard_tabs = true\n")
+    source = b"fn f() {\n\tg();\n}\n"
+    assert format_check.verdict(repo, {"src/a.rs": source}) is None
+    assert "rustfmt would reformat" in str(format_check.verdict(repo, {"a.rs": source}))
+
+
+def test_rust_package_edition(repo):
+    (repo / "Cargo.toml").write_text('[package]\nedition = "2018"\n')
+    assert format_check.verdict(repo, {"lib.rs": b"async fn test() {}\n"}) is None
+
+
+def test_rust_explicit_workspace(repo):
+    (repo / "parent").mkdir()
+    (repo / "parent/Cargo.toml").write_text('[workspace.package]\nedition = "2021"\n')
+    (repo / "Cargo.toml").write_text('[package]\nworkspace = "parent"\nedition.workspace = true\n')
+    assert format_check.verdict(repo, {"lib.rs": b"async fn test() {}\n"}) is None
+
+
+def test_rust_missing_workspace(repo):
+    (repo / "Cargo.toml").write_text("[package]\nedition.workspace = true\n")
+    assert "missing workspace edition" in str(format_check.verdict(repo, {"lib.rs": b""}))
