@@ -47,7 +47,7 @@ FORMATTERS["rs"] = RUSTFMT
 DIRECTIVE = (
     "Blocked: this commit would record unformatted files. Per directive, Python must "
     "pass black, C/C++ must pass clang-format (LLVM style), and Rust must pass rustfmt. "
-    "restage them, then commit."
+    "Format the files, restage them, then commit."
 )
 
 

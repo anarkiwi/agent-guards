@@ -15,6 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK_MODULES = {
     "pre-commit": "pre_commit.py",
     "pre-merge-commit": "pre_merge_commit.py",
+    "pre-push": "pre_push.py",
     "reference-transaction": "ref_transaction.py",
 }
 
@@ -33,6 +34,9 @@ def stage(repo, name, content):
 def repo_fixture(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+    monkeypatch.setenv(
+        "RUSTUP_HOME", os.environ.get("RUSTUP_HOME", os.path.expanduser("~/.rustup"))
+    )
     monkeypatch.setenv("HOME", str(tmp_path))
     path = tmp_path / "repo"
     path.mkdir()

@@ -148,6 +148,7 @@ def test_installed_layout_and_modes(tree):
     [
         ("pre-commit", "pre_commit.py"),
         ("pre-merge-commit", "pre_merge_commit.py"),
+        ("pre-push", "pre_push.py"),
         ("reference-transaction", "ref_transaction.py"),
     ],
 )

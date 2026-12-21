@@ -70,6 +70,7 @@ is exactly that tree on `scratch`):
 | `/usr/local/lib/agent-guards/<name>.py` | 0755 | every `guards/*.py` except tests, `conftest.py` and `hooktest.py`, so a shared module such as `commits.py` sits on the guards' `sys.path`; includes `pre_commit.py` |
 | `/usr/local/lib/agent-guards/git-hooks/pre-commit` | 0755 | shim running `/usr/bin/python3 /usr/local/lib/agent-guards/pre_commit.py "$@"`, in the directory `core.hooksPath` names |
 | `/usr/local/lib/agent-guards/git-hooks/pre-merge-commit` | 0755 | the same shim for `pre_merge_commit.py` |
+| `/usr/local/lib/agent-guards/git-hooks/pre-push` | 0755 | the same shim for `pre_push.py` |
 | `/usr/local/lib/agent-guards/git-hooks/reference-transaction` | 0755 | the same shim for `ref_transaction.py` |
 | `/usr/local/lib/agent-guards/git-wrapper` | 0755 | shim running `/usr/bin/python3 -I -S /usr/local/lib/agent-guards/git_wrapper.py /usr/local/lib/agent-guards/git-hooks "$@"`; clients link `/usr/local/bin/git` to it |
 | `/usr/local/lib/agent-guards/agent_wait.py`, `gh_kinds.py`, `watch_core.py`, `pr_wait.py` | 0755 | `tools/`, beside the guards whose modules (`waiters`, `worktree_prune`, `commits`) `agent_wait.py` imports |
@@ -89,7 +90,8 @@ Hook commands are the absolute guard paths. Modules no policy group names,
 such as `commits.py` and `pre_commit.py`, install all the same. Guards run on `/usr/bin/python3`
 by shebang, so a client image needs `python3`, `python3-pygments`,
 `python3-yaml`, `python3-packaging`, `black` and `clang-format` from apt, plus
-`git` and `gh`. `ci_versions.py` reads a repo's workflows with PyYAML and
+`git` and `gh`. Rust work requires `cargo`, `rustfmt` and `clippy` on PATH.
+`ci_versions.py` reads a repo's workflows with PyYAML and
 compares versions with `packaging`; without either, a black or pylint run, or
 a Python commit, in a repo that has workflows is denied with the install
 command. `agent-wait` uses PyYAML only to read a workflow's `timeout-minutes`

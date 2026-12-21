@@ -29,6 +29,7 @@ INSTALLED_GUARDS = Path("/") / GUARD_DIR
 GIT_HOOK_MODULES = {
     "pre-commit": "pre_commit.py",
     "pre-merge-commit": "pre_merge_commit.py",
+    "pre-push": "pre_push.py",
     "reference-transaction": "ref_transaction.py",
 }
 GIT_WRAPPER = f"{GUARD_DIR}/git-wrapper"
