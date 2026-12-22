@@ -27,6 +27,7 @@ GIT_HOOKS = f"{GUARD_DIR}/git-hooks"
 INSTALLED_GUARDS = Path("/") / GUARD_DIR
 # git hook name -> the module its shim runs.
 GIT_HOOK_MODULES = {
+    "commit-msg": "commit_msg.py",
     "pre-commit": "pre_commit.py",
     "pre-merge-commit": "pre_merge_commit.py",
     "pre-push": "pre_push.py",

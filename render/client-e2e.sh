@@ -20,7 +20,7 @@ USER ${user:-root}
 EOF
 docker run --rm --entrypoint bash "$tag" -c '
 set -u
-total=9 done=0 failed=0
+total=10 done=0 failed=0
 check() {
     local what=$1
     shift
@@ -40,6 +40,7 @@ git config user.name e2e && git config user.email e2e@example.invalid
 check "git on PATH is the wrapper" test "$(readlink -f "$(command -v git)")" = /usr/local/lib/agent-guards/git-wrapper
 printf "def f(a):\n    return a\n" > ok.py && git add ok.py
 check "a formatted commit passes" git commit -qm ok
+check "Codex cannot credit Claude" refused env CODEX_THREAD_ID=e2e git commit --allow-empty -qm attribution -m "Co-authored-by: Claude Opus 5 <noreply@anthropic.com>"
 printf "def f( a ):\n  return  a\n" > bad.py && git add bad.py
 check "the wrapper refuses git commit -n" refused git commit -qnm bad
 check "the pre-commit hook refuses the commit" refused git commit -qm bad

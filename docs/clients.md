@@ -78,6 +78,7 @@ is exactly that tree on `scratch`):
 | Path | Mode | Content |
 | --- | --- | --- |
 | `/usr/local/lib/agent-guards/<name>.py` | 0755 | every `guards/*.py` except tests, `conftest.py` and `hooktest.py`, so a shared module such as `commits.py` sits on the guards' `sys.path`; includes `pre_commit.py` |
+| `/usr/local/lib/agent-guards/git-hooks/commit-msg` | 0755 | shim running `commit_msg.py` on the proposed commit message |
 | `/usr/local/lib/agent-guards/git-hooks/pre-commit` | 0755 | shim running `/usr/bin/python3 /usr/local/lib/agent-guards/pre_commit.py "$@"`, in the directory `core.hooksPath` names |
 | `/usr/local/lib/agent-guards/git-hooks/pre-merge-commit` | 0755 | the same shim for `pre_merge_commit.py` |
 | `/usr/local/lib/agent-guards/git-hooks/pre-push` | 0755 | the same shim for `pre_push.py` |
@@ -114,6 +115,8 @@ for stall detection; without it every job gets GitHub's 360-minute default.
 
 - the header naming the installed file (codex: `~/.codex/AGENTS.md`, project
   `AGENTS.md` files),
+- the client name used for commit and pull request attribution, which project
+  instructions cannot override,
 - the docker socket sentence: claude and codex describe the bind-filtering
   proxy, opencode the plain socket,
 - how waiters are started: `run_in_background` for claude, in the background
