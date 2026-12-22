@@ -274,7 +274,7 @@ Run full checks through the command waiter from the relevant project directory.
 Use the same coverage sources as CI. For example, for a package called `app`:
 
 ```sh
-agent-wait cmd -- pytest -n auto --strain --cov=app --cov-branch --cov-context=test --cov-fail-under=0
+agent-wait cmd -- pytest -n auto --dist=worksteal --strain --cov=app --cov-branch --cov-context=test --cov-fail-under=0
 agent-wait cmd -- pysayme check --behaviour
 ```
 
@@ -708,11 +708,25 @@ its module name: that directory is the script directory, so it is on
 ## Testing
 
     cd guards
-    pytest -n auto --cov=min_comments --cov=format_check --cov=commits \
+    pytest -n auto --dist=worksteal --cov=min_comments --cov=format_check --cov=commits \
         --cov=durable_comments --cov=worktree_guard --cov=worktree_prune \
         --cov=docker_mount_guard --cov=wait_guard --cov=pre_commit \
         --cov=pre_merge_commit --cov=ref_transaction --cov=git_wrapper \
         --cov=hook_bypass_guard --cov=waiters --cov=ci_versions \
-        --cov=tool_version_guard --cov-fail-under=85
+        --cov=pytest_policy --cov=pytest_policy --cov=tool_version_guard --cov-fail-under=85
 
 `black --check .` and `pylint` also run in CI (`.github/workflows/ci.yml`).
+
+## Pytest in CI
+
+For each outgoing branch tip, pre-push checks GitHub Actions run steps for
+`pytest -n auto --dist=worksteal`. Install pytest-xdist and set the flags
+in the command, `PYTEST_ADDOPTS` or pytest configuration. Explicit worker
+counts also work. Command-line options override project defaults.
+
+The check covers direct calls, Python modules, uv and Poetry runs and
+Docker commands. It reads the committed workflow and configuration without
+executing them. It cannot resolve generated commands, external actions or
+test scripts called indirectly. Collection, help, version queries and
+explicit serial runs (`-n 0` or `-p no:xdist`) are exempt. Local pytest
+commands remain unrestricted.

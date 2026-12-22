@@ -247,6 +247,6 @@ the checkout, file for file and mode for mode.
 
 ## Test
 
-    cd render && pytest -n auto --cov=render --cov-fail-under=85
+    cd render && pytest -n auto --dist=worksteal --cov=render --cov-fail-under=85
     cd adapters/opencode && node --test guards.test.js
     docker build -t agent-guards:dev . && render/check-image.sh agent-guards:dev

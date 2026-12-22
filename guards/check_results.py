@@ -13,7 +13,8 @@ import tempfile
 import commits
 
 STRAIN = re.compile(
-    r"-q|-v|-n=?auto|--cov(?:=[^ ]+)?|--cov-branch|--cov-context=test|--cov-fail-under=0|--strain"
+    r"-q|-v|-n=?auto|--cov(?:=[^ ]+)?|--cov-branch|--cov-context=test|--cov-fail-under=0"
+    r"|--dist=worksteal|--strain"
 )
 ENVIRONMENT = """
 import importlib.metadata as md, sys
