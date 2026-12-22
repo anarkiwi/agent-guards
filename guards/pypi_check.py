@@ -10,7 +10,6 @@ from urllib.request import Request, urlopen
 
 from packaging.utils import canonicalize_name, parse_sdist_filename, parse_wheel_filename
 
-from ref_transaction import read_blobs
 from pypi_inputs import requirements
 
 
@@ -57,9 +56,8 @@ def check_project(item):
     ]
 
 
-def verify(changes):
-    """Batch object reads and issue at most one request per changed project."""
-    blobs = read_blobs(blob for _, old, new in changes for blob in (old, new) if blob)
+def verify(changes, blobs):
+    """Issue at most one request per changed project."""
     projects = defaultdict(list)
     for path, old, new in changes:
         previous = requirements(path, blobs[old].decode()) if old else set()

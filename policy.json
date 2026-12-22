@@ -21,7 +21,7 @@
       },
       {
         "class": "shell",
-        "guards": ["hook_bypass_guard", "format_check", "tool_version_guard", "durable_comments", "worktree_guard", "docker_mount_guard", "wait_guard"]
+        "guards": ["hook_bypass_guard", "format_check", "tool_version_guard", "tool_policy", "durable_comments", "worktree_guard", "docker_mount_guard", "wait_guard"]
       }
     ],
     "SessionStart": [
@@ -31,6 +31,32 @@
         "guards": ["worktree_prune"]
       }
     ]
+  },
+  "restricted_tools": {
+    "py65": {
+      "packages": ["py65"],
+      "modules": ["py65"],
+      "commands": ["py65mon"],
+      "apt": ["python3-py65"],
+      "redirect": "Use jennings for 6502/6510 emulation and assembly (pip install jennings), or dejennings for disassembly (pip install dejennings, then dejennings dis game.prg). See https://github.com/anarkiwi/jennings/blob/main/docs/migrating-from-py65.md",
+      "approvals": {
+        "anarkiwi/jennings": {
+          "reason": "Compare MPU and assembler results with an independent reference.",
+          "dev_extra": true,
+          "imports": ["tests/test_mpu6502.py", "tests/test_assembler.py", "tests/test_illegals.py", "tests/test_py65_cycles.py", "tests/test_nybulah_sim.py", "tools/nybulah_sim.py"]
+        },
+        "anarkiwi/awhbitahl": {
+          "reason": "Check stored values against an independent emulator.",
+          "dev_extra": true,
+          "imports": ["tests/test_facts_stored.py"]
+        },
+        "anarkiwi/deity-informant": {
+          "reason": "Differential tests for lifted instructions.",
+          "dev_extra": true,
+          "imports": ["tests/test_lifter.py", "tests/test_illegals.py"]
+        }
+      }
+    }
   },
   "waiting": {
     "sleep_seconds": 10,

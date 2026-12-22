@@ -15,7 +15,8 @@ import commits
 import pypi_check
 import pypi_inputs
 import pytest_policy
-from ref_transaction import git, FILE_MODES
+import tool_policy
+from ref_transaction import git, FILE_MODES, read_blobs
 
 INPUTS = (
     "*.rs",
@@ -58,9 +59,10 @@ def changed_inputs(base, tip):
         )
 
 
-def updates(data, remote):
+def updates(data, remote, destination_url=None):
     plans = defaultdict(set)
     dependencies = set()
+    sources = set()
     for line in data.decode(errors="surrogateescape").splitlines():
         _, tip, destination, old = line.split()
         if not destination.startswith("refs/heads/") or not tip.strip("0"):
@@ -71,11 +73,15 @@ def updates(data, remote):
                 changes.add(path)
             elif after and before != after:
                 if path.suffix == ".py":
+                    sources.add((path, before, after))
                     changes.add(path)
                 else:
                     dependencies.add((path, before, after))
+    sources.update(dependencies)
+    blobs = read_blobs(oid for _, old, new in sources for oid in (old, new) if oid)
+    tool_policy.verify(sources, destination_url or remote, blobs)
     if dependencies:
-        pypi_check.verify(dependencies)
+        pypi_check.verify(dependencies, blobs)
     return plans
 
 
@@ -173,7 +179,7 @@ def main(argv=None, data=None):
     data = sys.stdin.buffer.read() if data is None else data
     try:
         remaining = partial_scan.BUDGET
-        for tip, changes in updates(data, argv[0]).items():
+        for tip, changes in updates(data, argv[0], argv[1] if len(argv) > 1 else None).items():
             pytest_policy.advise(tip)
             common = os.fsdecode(
                 git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip()

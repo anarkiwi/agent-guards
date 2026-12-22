@@ -126,17 +126,21 @@ def _workflow(doc):
                 yield from _shell(step.get("run"))
 
 
-def _docker(text):
+def docker_runs(text, public_only=False):
     for line in text.replace("\\\n", "").splitlines():
-        if re.match(r"(?i)^\s*(?:ENV|ARG)\s", line) and ENV.search(line):
+        if public_only and re.match(r"(?i)^\s*(?:ENV|ARG)\s", line) and ENV.search(line):
             return
         match = re.match(r"(?i)^\s*RUN\s+(?:--\S+\s+)*(.*)", line)
         if match:
-            script = match[1]
-            if script.startswith("["):
-                yield from _parse(_install(json.loads(script)))
-            else:
-                yield from _shell(script)
+            yield json.loads(match[1]) if match[1].startswith("[") else match[1]
+
+
+def _docker(text):
+    for run in docker_runs(text, public_only=True):
+        if isinstance(run, list):
+            yield from _parse(_install(run))
+        else:
+            yield from _shell(run)
 
 
 def requirements(path: Path, text: str) -> set[Requirement]:
