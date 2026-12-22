@@ -13,6 +13,7 @@ import ci_versions
 HERE = os.path.dirname(os.path.abspath(__file__))
 # git hook name -> the guard module its shim runs, as render.py installs them.
 HOOK_MODULES = {
+    "commit-msg": "commit_msg.py",
     "pre-commit": "pre_commit.py",
     "pre-merge-commit": "pre_merge_commit.py",
     "pre-push": "pre_push.py",

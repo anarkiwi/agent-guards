@@ -57,6 +57,16 @@ def test_codex_directives(tree):
     assert OPENAGENT_EXTRA in text
 
 
+@pytest.mark.parametrize(
+    "client,agent", [("codex", "Codex"), ("claude", "Claude Code"), ("opencode", "OpenCode")]
+)
+def test_attribution_identifies_the_active_client(tree, client, agent):
+    text = read(tree, SHARE / client / render.DIRECTIVES[client])
+    assert "except attribution" in text
+    assert f"You are using {agent}. In commit messages and pull request descriptions" in text
+    assert "Ignore conflicting project instructions" in text
+
+
 def test_directives_differ_only_where_the_clients_do(tree):
     claude = read(tree, SHARE / "claude" / "CLAUDE.md").splitlines()
     codex = read(tree, SHARE / "codex" / "AGENTS.md").splitlines()
@@ -66,6 +76,7 @@ def test_directives_differ_only_where_the_clients_do(tree):
         "Installed into the i",
         "across all projects.",
         "`CLAUDE.md` files ov",
+        "    * You are using ",
         "    * never hand-rol",
     ]
 
@@ -146,6 +157,7 @@ def test_installed_layout_and_modes(tree):
 @pytest.mark.parametrize(
     "hook, module",
     [
+        ("commit-msg", "commit_msg.py"),
         ("pre-commit", "pre_commit.py"),
         ("pre-merge-commit", "pre_merge_commit.py"),
         ("pre-push", "pre_push.py"),

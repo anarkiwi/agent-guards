@@ -92,6 +92,21 @@ are enforced in layers, each a backstop for the one before:
 5. **CI.** The client repos' own CI runs the formatters and the comment survey
    on what is pushed: the final backstop for what no local layer can see.
 
+### commit-msg
+
+`commit_msg.py` runs the repository's own `commit-msg` hook first, then checks
+the resulting message with `git interpret-trailers --parse`. It rejects a
+`Co-authored-by` trailer identifying another supported client by name or known
+bot address. Human co-authors and messages without agent credits are allowed.
+
+- Codex uses `CODEX_THREAD_ID` or `CODEX_SESSION_ID`.
+- Claude Code uses `CLAUDECODE` or `CLAUDE_CODE_ENTRYPOINT`.
+- OpenCode uses `OPENCODE` or `OPENAGENT_MODEL`.
+
+If no client or multiple clients match, the repository hook still runs and the
+guard skips attribution checks. Commands that skip `commit-msg` and PR descriptions
+are covered only by the global attribution directive.
+
 ### pre-commit and pre-merge-commit
 
 `pre_commit.py` reads every staged file from the index git hands it
@@ -208,9 +223,9 @@ one Python start and one `git config` call before the `exec`.
   checks the fetched commits, since no ref held them before; unformatted
   upstream work fetched that way is refused. Fetch into remote-tracking refs
   and branch from there instead.
-- Only `pre-commit`, `pre-merge-commit`, `pre-push` and `reference-transaction` chain to the
+- Only `commit-msg`, `pre-commit`, `pre-merge-commit`, `pre-push` and `reference-transaction` chain to the
   repo's own hooks; the system `core.hooksPath` still hides a repo's other hooks
-  (e.g. `commit-msg`).
+  (e.g. `prepare-commit-msg`).
 
 ## PyPI checks at push
 
