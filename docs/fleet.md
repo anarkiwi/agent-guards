@@ -46,4 +46,4 @@ replace a trusted key, and a host outside the list fails at once with
 `Host key verification failed` instead of prompting. To reach a new machine,
 add it to the inventory; the next run's refresh picks it up.
 
-Test with `cd fleet && pytest -n auto`.
+Test with `cd fleet && pytest -n auto --dist=worksteal`.

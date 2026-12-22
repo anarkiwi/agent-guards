@@ -63,13 +63,14 @@ def run_args(segment):
     return segment[i + 1 :]
 
 
-def volumes(args):
-    """Yield each `-v`/`--volume` value among the options before the image."""
+def container_args(args):
+    """Return the volume specs and the command after the image."""
+    mounts = []
     j = 0
     while j < len(args):
         token, j = args[j], j + 1
         if token == "--" or not token.startswith("-") or token == "-":
-            return
+            return mounts, args[j + (token == "--") :]
         if token.startswith("--"):
             name, eq, inline = token.partition("=")
             if eq:
@@ -79,7 +80,7 @@ def volumes(args):
             else:
                 value, j = (args[j] if j < len(args) else None), j + 1
             if name == "--volume" and value is not None:
-                yield value
+                mounts.append(value)
             continue
         for k, char in enumerate(token[1:], 1):
             if char in BOOL_SHORT:
@@ -88,8 +89,9 @@ def volumes(args):
             if not value:
                 value, j = (args[j] if j < len(args) else None), j + 1
             if char == "v" and value is not None:
-                yield value
+                mounts.append(value)
             break
+    return mounts, []
 
 
 def host_source(spec, cwd):
@@ -108,7 +110,7 @@ def violations(event):
         args = run_args(segment)
         if args is None:
             continue
-        for spec in volumes(args):
+        for spec in container_args(args)[0]:
             source = host_source(spec, cwd)
             if source and commits.contains(SCRATCH, source) and not os.path.exists(source):
                 yield source

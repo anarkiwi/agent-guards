@@ -14,6 +14,7 @@ import ci_versions
 import commits
 import pypi_check
 import pypi_inputs
+import pytest_policy
 from ref_transaction import git, FILE_MODES
 
 INPUTS = (
@@ -173,6 +174,7 @@ def main(argv=None, data=None):
     try:
         remaining = partial_scan.BUDGET
         for tip, changes in updates(data, argv[0]).items():
+            pytest_policy.verify(tip)
             common = os.fsdecode(
                 git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip()
             )

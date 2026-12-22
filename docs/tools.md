@@ -155,7 +155,7 @@ keep it in the gitignored `build/` and copy only chosen examples into tests.
 
 ## Test
 
-    cd tools && pytest -n auto --cov=pr_wait --cov=agent_wait --cov=gh_kinds \
+    cd tools && pytest -n auto --dist=worksteal --cov=pr_wait --cov=agent_wait --cov=gh_kinds \
         --cov=watch_core --cov=mine_commands
     cd tools && AGENT_WAIT_SMOKE=1 pytest test_smoke_github.py
 

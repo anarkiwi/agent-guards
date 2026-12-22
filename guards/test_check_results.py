@@ -37,7 +37,10 @@ def test_partial(args):
 @pytest.mark.parametrize(
     ("command", "marker"),
     [
-        ("pytest --strain -n auto --cov=app --cov-branch --cov-context=test", "pyteastrainer: RED"),
+        (
+            "pytest --strain -n auto --dist=worksteal --cov=app --cov-branch --cov-context=test",
+            "pyteastrainer: RED",
+        ),
         ("pysayme check --behaviour", gate.HOW),
     ],
 )

@@ -438,6 +438,15 @@ def workflows(root):
     return ["/".join((*WORKFLOWS, n)) for n in names if n.endswith((".yml", ".yaml"))]
 
 
+def workflow_jobs(path, workflow):
+    """Yield job names, settings and inherited run directories."""
+    if isinstance(workflow, dict):
+        base = _working_directory(workflow, "")
+        for name, job in (workflow.get("jobs") or {}).items():
+            if isinstance(job, dict):
+                yield f"{path} job {name}", job, _working_directory(job, base)
+
+
 @functools.cache
 def uses(root):
     """Return every Use of black or pylint in root's CI workflows."""
@@ -448,12 +457,8 @@ def uses(root):
                 workflow = yaml.safe_load(handle)
         except (OSError, yaml.YAMLError):
             continue
-        if not isinstance(workflow, dict):
-            continue
-        base = _working_directory(workflow, "")
-        for name, job in (workflow.get("jobs") or {}).items():
-            if isinstance(job, dict):
-                found += _job(root, f"{path} job {name}", job, _working_directory(job, base))
+        for where, job, base in workflow_jobs(path, workflow):
+            found += _job(root, where, job, base)
     return tuple(found)
 
 
