@@ -249,6 +249,33 @@ def test_new_head_after_a_merge_attempt_waits_again(gh, capsys):
     assert f"head moved {SHA[:12]} -> {NEW[:12]}" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "next_runs, expected",
+    [
+        (checks(check(conclusion="failure")), core.FAILED),
+        (ok({"check_runs": []}), core.BLOCKED),
+    ],
+)
+def test_changed_head_gets_its_own_check_window(gh, clock, next_runs, expected):
+    moved = pull(head={"sha": NEW, "ref": "feat"})
+    new_runs = RUNS.replace(SHA, NEW)
+    script_pr(
+        gh,
+        [ok(pull()), ok(moved)],
+        [checks(check(status="in_progress"))],
+        extra=[
+            (new_runs, [ok({"check_runs": []}), next_runs]),
+            (STATUS.replace(SHA, NEW), [statuses()]),
+            (COMPARE.replace(SHA, NEW), [compared()]),
+        ],
+    )
+    argv = ["pr", "7", "-R", REPO, "--merge", "--interval", "30", "--settle", "30"]
+    assert agent_wait.main(argv) == expected
+    assert sum(clock.naps) == 60
+    assert len(gh.api_calls(new_runs)) == 2
+    assert not any(call[:2] == ["pr", "merge"] for call in gh.calls())
+
+
 def test_no_checks_settles_then_reports(gh, clock, capsys):
     script_pr(gh, [ok(pull())], [ok({"check_runs": []})])
     assert agent_wait.main(["pr", "7", "-R", REPO, "--settle", "60"]) == core.OK
