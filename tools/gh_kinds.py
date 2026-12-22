@@ -410,7 +410,8 @@ class PullRequest(Target):
         self.page = f"pull/{self.number}"
         self.stall = Stall(args.queue_limit, args.stall_grace)
         self.limits = Limits(api, self.repo)
-        self.start = core.clock()
+        self.settle_until = None
+        self.saw_checks = False
         self.head = None
         self.merged_head = None
         self.behind = 0
@@ -476,9 +477,16 @@ class PullRequest(Target):
                 f"failed checks: {', '.join(failed)}; fix and push, then wait again",
             )
         total = sum(counts.values())
-        settling = not total and core.clock() - self.start < self.args.settle
+        settling = not total and core.clock() < self.settle_until
         if counts["pending"] or "UNKNOWN" in (mergeable, merge_state) or settling:
             return None
+        if not total and self.saw_checks:
+            return Verdict(
+                core.BLOCKED,
+                "BLOCKED",
+                f"no checks registered for {self.head[:12]} after seeing CI on this PR; "
+                "verify that CI ran for this commit",
+            )
         if merge_state in BLOCKED_STATES or pull.get("draft"):
             return Verdict(
                 core.BLOCKED,
@@ -502,9 +510,14 @@ class PullRequest(Target):
     def check(self):
         pull, checks = self.fetch()
         head = pull["head"]["sha"]
-        if self.head and head != self.head:
-            print(f"head moved {self.head[:12]} -> {head[:12]}", file=sys.stderr, flush=True)
-        self.head = head
+        if head != self.head:
+            if self.head:
+                print(f"head moved {self.head[:12]} -> {head[:12]}", file=sys.stderr, flush=True)
+            self.head = head
+            self.settle_until = core.clock() + self.args.settle
+            self.stall.queued_since.clear()
+            self.merged_head = None
+        self.saw_checks |= bool(checks)
         counts, failed, pending = tally(checks)
         verdict = self.decide(pull, counts, failed)
         if verdict and verdict.outcome == "READY" and self.args.merge:
@@ -549,7 +562,9 @@ def wait_pr(argv, prog="agent-wait"):
         "--guard-update", metavar="SHA", help="only merge this tested Dependabot client pin update"
     )
     parser.add_argument("--method", choices=METHODS, default="squash", help="merge method")
-    parser.add_argument("--settle", type=float, default=SETTLE, help="seconds for checks to appear")
+    parser.add_argument(
+        "--settle", type=float, default=SETTLE, help="seconds for checks to appear on each new head"
+    )
     add_common(parser)
     args = parser.parse_args(argv)
     target = PullRequest(args, Api())
