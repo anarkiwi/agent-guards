@@ -730,3 +730,16 @@ executing them. It cannot resolve generated commands, external actions or
 test scripts called indirectly. Collection, help, version queries and
 explicit serial runs (`-n 0` or `-p no:xdist`) are exempt. Local pytest
 commands remain unrestricted.
+
+Missing work stealing produces a warning and allows the push. To silence
+the warning, set `AGENT_GUARDS_WORKSTEAL_EXEMPT` to a nonempty reason in
+the step, job or workflow environment. The closest setting wins. An empty
+or omitted reason at the step level clears or inherits a job setting,
+respectively. Prefer the narrowest scope that covers the exception.
+
+```yaml
+- name: Group tests sharing expensive fixtures
+  env:
+    AGENT_GUARDS_WORKSTEAL_EXEMPT: loadgroup keeps shared fixtures on one worker
+  run: pytest -n auto --dist=loadgroup
+```

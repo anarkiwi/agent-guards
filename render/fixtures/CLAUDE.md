@@ -32,7 +32,7 @@ must be passed to all sub-agents.
     * python
         * write code that is numpy-first and numba compatible wherever possible, only fall back to generic python where you have to. make sure you account for numpy's own threading resources (OMP_NUM_THREADS=MKL_NUM_THREADS=OPENBLAS_NUM_THREADS=2 or better) when running parallel processes
         * must pass black formatting and pylint (in particular no unused imports or vars) - test these things before commiting so you don't waste CI time failing trivial checks)
-        * must use pytest-xdist with `-n auto --dist=worksteal` for full test runs. only run the tests you need to first, save full runs for when you are getting ready to push.
+        * default to pytest-xdist with `-n auto --dist=worksteal` for full test runs. for a justified exception set `AGENT_GUARDS_WORKSTEAL_EXEMPT` in the CI step env to the reason. only run the tests you need to first, save full runs for when you are getting ready to push.
         * when running a full local strain or PySayMe check, stage the changes under test first and use `agent-wait cmd -- pytest -n auto --dist=worksteal --strain` with the CI coverage flags or `agent-wait cmd -- pysayme check --behaviour` so pre-push can reuse the verdict. Only stage files intended for the commit.
         * never test or add EOL python versions or non-Linux platforms.
         * if pysayme is not a dependency already, add it as part of CI having fixed any issues it finds in behavior mode.

@@ -1,4 +1,4 @@
-"""Enforce xdist on GitHub Actions commands at the pushed revision."""
+"""Check xdist on GitHub Actions commands at the pushed revision."""
 
 import pytest
 
@@ -34,11 +34,13 @@ def workflow(project, command):
         "pip install pytest && .venv/bin/pytest -q",
     ],
 )
-def test_refuse(project, command, capsys):
+def test_warn(project, command, capsys):
     tip = workflow(project, command)
     stage(project, FLOW, "jobs: {}")
-    assert pre_push.main(["origin"], update(tip)) == 1
-    assert f"{FLOW} job test step 1" in capsys.readouterr().err
+    assert pre_push.main(["origin"], update(tip)) == 0
+    err = capsys.readouterr().err
+    assert f"warning: {FLOW} job test step 1" in err
+    assert "--dist=worksteal" in err and pytest_policy.EXEMPT in err
 
 
 @pytest.mark.parametrize(
@@ -54,7 +56,7 @@ def test_refuse(project, command, capsys):
     ],
 )
 def test_allow(project, command):
-    pytest_policy.verify(workflow(project, command))
+    assert not list(pytest_policy.findings(workflow(project, command)))
 
 
 def test_config_precedence(project):
@@ -63,13 +65,13 @@ def test_config_precedence(project):
         project, "pyproject.toml", '[tool.pytest.ini_options]\naddopts="-n auto --dist=worksteal"'
     )
     tip = workflow(project, "cd lib && pytest")
-    pytest_policy.verify(tip)
+    assert not list(pytest_policy.findings(tip))
     shadow = commit(project, "lib/pytest.ini", "[pytest]\naddopts = -n auto")
-    with pytest.raises(ValueError, match="worksteal"):
-        pytest_policy.verify(shadow)
-    pytest_policy.verify(workflow(project, "pytest -c lib/pytest.ini --dist=worksteal"))
-    with pytest.raises(ValueError, match="worksteal"):
-        pytest_policy.verify(workflow(project, "pytest -o addopts="))
+    assert list(pytest_policy.findings(shadow))
+    assert not list(
+        pytest_policy.findings(workflow(project, "pytest -c lib/pytest.ini --dist=worksteal"))
+    )
+    assert list(pytest_policy.findings(workflow(project, "pytest -o addopts=")))
 
 
 def test_env_and_directory(project):
@@ -92,11 +94,45 @@ jobs:
           PYTEST_ADDOPTS: --dist=worksteal
 """,
     )
-    pytest_policy.verify(tip)
+    assert not list(pytest_policy.findings(tip))
 
 
 def test_config_ancestor(project):
     (project / "lib").mkdir()
     stage(project, "lib/pyproject.toml", "[project]")
     stage(project, "setup.cfg", "[tool:pytest]\naddopts=-nauto --dist=worksteal")
-    pytest_policy.verify(workflow(project, "cd lib && pytest"))
+    assert not list(pytest_policy.findings(workflow(project, "cd lib && pytest")))
+
+
+def test_scoped_exception(project, capsys):
+    tip = commit(
+        project,
+        FLOW,
+        """
+jobs:
+  test:
+    env:
+      AGENT_GUARDS_WORKSTEAL_EXEMPT: loadgroup shares expensive fixtures
+    steps:
+      - run: pytest -n auto --dist=loadgroup
+      - run: pytest -n auto
+        env:
+          AGENT_GUARDS_WORKSTEAL_EXEMPT: " "
+  other:
+    steps:
+      - run: pytest -n auto --dist=worksteal
+""",
+    )
+    assert pre_push.main(["origin"], update(tip)) == 0
+    err = capsys.readouterr().err
+    assert "test step 2" in err
+    assert "test step 1" not in err and "other" not in err
+
+
+def test_advisory_failure(project, capsys):
+    tip = workflow(project, "pytest")
+    broken = commit(project, "pytest.ini", "no section")
+    assert pre_push.main(["origin"], update(broken, tip)) == 0
+    assert "cannot determine pytest options" in capsys.readouterr().err
+    pytest_policy.advise("missing-revision")
+    assert "cannot inspect pytest settings" in capsys.readouterr().err
