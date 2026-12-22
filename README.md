@@ -14,6 +14,7 @@ stdin and prints a `deny` decision or nothing.
 | Guard | Blocks |
 | --- | --- |
 | `min_comments.py` | Python docstring descriptions over 3 lines (PEP 257, sections excluded), or consecutive comment lines |
+| `tool_policy.py` | restricted tool installations and uses in shell commands and outgoing branches. See [approvals](docs/guards.md#restricted-tools) |
 | `pre_push.py` | pushes requiring unavailable PyPI distributions or failing Rust workspace formatting or Clippy. Warns about CI pytest runs missing work stealing |
 | `pre_commit.py`, `pre_merge_commit.py` | git hooks: a commit or merge whose staged content fails the `format_check.py` or `durable_comments.py` checks; then run the repo's own hook |
 | `ref_transaction.py` | git reference-transaction hook (authoritative): any ref update moving a branch or `HEAD` onto new commits that fail those checks, `--no-verify`, cherry-pick, revert, am, rebase and plumbing included |

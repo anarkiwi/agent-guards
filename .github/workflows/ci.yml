@@ -25,7 +25,7 @@ jobs:
           --cov=docker_mount_guard --cov=wait_guard --cov=pre_commit
           --cov=pypi_check --cov=pypi_inputs --cov=check_results --cov=partial_scan --cov=pre_push --cov=rust_format --cov=pre_merge_commit --cov=ref_transaction --cov=git_wrapper
           --cov=hook_bypass_guard --cov=waiters --cov=ci_versions
-          --cov=pytest_policy --cov=pytest_policy --cov=tool_version_guard --cov-fail-under=85
+          --cov=pytest_policy --cov=tool_policy --cov=tool_inputs --cov=tool_version_guard --cov-fail-under=85
       - run: pysayme check --behaviour
 
   tools:

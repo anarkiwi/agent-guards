@@ -92,6 +92,12 @@ test("worktree outside the session repo is denied", async () => {
   })
 })
 
+test("the install guard redirects to the approved disassembler", async () => {
+  await assert.rejects((await hook())(...call("bash", { command: "pip install py65" })), {
+    message: /dejennings dis/,
+  })
+})
+
 test("every shell guard in the policy runs, including wait_guard", async () => {
   await assert.rejects((await hook())(...call("bash", { command: "gh pr checks 7 --watch" })), {
     message: /agent-wait pr <PR> --merge/,

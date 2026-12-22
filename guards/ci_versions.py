@@ -271,7 +271,7 @@ def _operand(value, cwd):
         yield value
 
 
-def _requirements_file(path, constraint, seen):
+def _requirements_file(path, constraint, seen, operand):
     """Yield (constraint, requirement) for each line of a requirements file."""
     try:
         with open(path, encoding="utf-8") as handle:
@@ -281,13 +281,13 @@ def _requirements_file(path, constraint, seen):
     for line in text.replace("\\\n", "").splitlines():
         line = re.sub(r"(^|\s)#.*", "", line).strip()
         if line.startswith("-"):
-            for nested, req in pip_items(shlex.split(line), os.path.dirname(path), seen):
+            for nested, req in pip_items(shlex.split(line), os.path.dirname(path), seen, operand):
                 yield nested or constraint, req
         elif line:
             yield constraint, line
 
 
-def pip_items(args, cwd, seen=frozenset()):
+def pip_items(args, cwd, seen=frozenset(), operand=_operand):
     """Yield (constraint, requirement string) for `pip install` arguments run in cwd,
     following requirement and constraint files, local projects and dependency groups."""
     i = 0
@@ -303,15 +303,17 @@ def pip_items(args, cwd, seen=frozenset()):
             continue
         else:
             opt, value = None, token
+        if cwd is None and (opt in PIP_FILE_OPTS or opt == "--group"):
+            continue
         if opt in PIP_FILE_OPTS:
             path = commits.resolve(cwd, value)
             if path not in seen:
-                yield from _requirements_file(path, PIP_FILE_OPTS[opt], seen | {path})
+                yield from _requirements_file(path, PIP_FILE_OPTS[opt], seen | {path}, operand)
         elif opt == "--group":
             where, _, name = value.rpartition(":")
             yield from ((False, req) for req in _group(commits.resolve(cwd, where), name))
         elif opt in (None, "-e", "--editable"):
-            yield from ((False, req) for req in _operand(value, cwd))
+            yield from ((False, req) for req in operand(value, cwd))
 
 
 def pip_requirements(args, cwd):

@@ -156,14 +156,19 @@ class _Lines(io.StringIO):
         return text[start:end]
 
 
-def drop_heredocs(command):
+def drop_heredocs(command, bodies=None):
     """Return command with each heredoc body removed, since its text is data, not commands."""
-    kept, pending = [], []
+    kept, pending, body = [], [], []
     for line in command.split("\n"):
         if pending:
             strip, delimiter = pending[0]
             if (line.lstrip("\t") if strip else line) == delimiter:
                 pending.pop(0)
+                if bodies is not None:
+                    bodies.append((kept[-1], "\n".join(body)))
+                    body.clear()
+            elif bodies is not None:
+                body.append(line.lstrip("\t") if strip else line)
             continue
         kept.append(line)
         pending = [(bool(m.group(1)), m.group(3)) for m in HEREDOC.finditer(line)]

@@ -713,7 +713,7 @@ its module name: that directory is the script directory, so it is on
         --cov=docker_mount_guard --cov=wait_guard --cov=pre_commit \
         --cov=pre_merge_commit --cov=ref_transaction --cov=git_wrapper \
         --cov=hook_bypass_guard --cov=waiters --cov=ci_versions \
-        --cov=pytest_policy --cov=pytest_policy --cov=tool_version_guard --cov-fail-under=85
+        --cov=pytest_policy --cov=tool_policy --cov=tool_inputs --cov=tool_version_guard --cov-fail-under=85
 
 `black --check .` and `pylint` also run in CI (`.github/workflows/ci.yml`).
 
@@ -743,3 +743,57 @@ respectively. Prefer the narrowest scope that covers the exception.
     AGENT_GUARDS_WORKSTEAL_EXEMPT: loadgroup keeps shared fixtures on one worker
   run: pytest -n auto --dist=loadgroup
 ```
+
+## Restricted tools
+
+The shell hook refuses recognized installations and invocations before they
+run. Pre-push checks added uses in changed Python files, dependency declarations,
+lockfiles, Dockerfiles and GitHub Actions run steps against the outgoing Git
+objects. Removing a restricted dependency is allowed.
+
+Use `pip install jennings` for the 6502/6510 MPU and assembler. For disassembly,
+install `dejennings` and run `dejennings dis game.prg`. See the
+[migration guide](https://github.com/anarkiwi/jennings/blob/main/docs/migrating-from-py65.md)
+for API differences.
+
+### Approvals
+
+Request explicit user approval with the repository, use case, and minimum
+scope. Record it in `restricted_tools.<tool>.approvals` in the shared
+`policy.json`, release agent-guards and update the wrapper pins. The
+installed policy controls decisions. A project file or shell variable
+cannot grant an exception. Remove expired exceptions through the same
+release process.
+
+Each key is a lowercase GitHub owner/repository. The shell hook uses the
+project's origin push URL and pre-push uses the push destination. A reason
+is required. For example, this approval permits the root project's optional
+`dev` extra and imports in one test file.
+
+```json
+{
+  "anarkiwi/awhbitahl": {
+    "reason": "Check stored values against an independent emulator.",
+    "dev_extra": true,
+    "imports": ["tests/test_facts_stored.py"]
+  }
+}
+```
+
+Install approved development dependencies with `pip install -e '.[dev]'`.
+Direct installs and runtime dependencies remain restricted. An explicit
+`allow` list can grant broader repository access by operation
+(`packages`, `modules`, `commands`, `apt`).
+
+### Adding a rule
+
+Under `restricted_tools`, specify canonical Python distribution names in
+`packages`, top-level import names in `modules`, executable basenames in
+`commands`, and Debian package names in `apt`. Supply a `redirect` with
+actionable alternatives. Add tests for the blocked invocation and allowed
+replacement.
+
+The checks are static. They do not resolve arbitrary generated code,
+transitive installations absent from scanned locks, or commands issued
+outside guarded tools. Git remotes identify projects by configuration.
+The hooks do not authenticate repository ownership or isolate processes.
