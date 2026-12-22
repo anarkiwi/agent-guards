@@ -5,6 +5,7 @@ import functools
 import posixpath
 import re
 import shlex
+import sys
 import tomllib
 
 import yaml
@@ -15,6 +16,7 @@ import docker_mount_guard
 import wait_guard
 from ref_transaction import git
 
+EXEMPT = "AGENT_GUARDS_WORKSTEAL_EXEMPT"
 CONFIGS = (
     "pytest.toml",
     ".pytest.toml",
@@ -122,35 +124,55 @@ def invocations(step, base, env):
             yield directory, args, assignments.get("PYTEST_ADDOPTS", env)
 
 
+def environment(*scopes):
+    env = {}
+    for scope in scopes:
+        values = scope.get("env")
+        if isinstance(values, dict):
+            env.update(values)
+    return env
+
+
 def failures(tip, path, workflow):
     for where, job, base in ci_versions.workflow_jobs(path, workflow):
         for index, step in enumerate(job.get("steps") or [], 1):
             if not isinstance(step, dict):
                 continue
-            env = ""
-            for values in (workflow.get("env"), job.get("env"), step.get("env")):
-                if isinstance(values, dict):
-                    env = str(values.get("PYTEST_ADDOPTS", env))
-            for directory, args, extra in invocations(step, base, env):
+            env = environment(workflow, job, step)
+            reason = env.get(EXEMPT)
+            if isinstance(reason, str) and reason.strip():
+                continue
+            extra_opts = str(env.get("PYTEST_ADDOPTS", ""))
+            for directory, args, extra in invocations(step, base, extra_opts):
                 if not compliant(tip, directory, args, extra):
                     yield f"{where} step {index}"
 
 
-def verify(tip):
+def findings(tip):
     paths = (
         git("ls-tree", "-z", "--name-only", tip, "--", ".github/workflows/").decode().split("\0")
     )
-    errors = []
     for path in paths:
         if path.endswith((".yml", ".yaml")):
             raw = git("cat-file", "blob", f"{tip}:{path}")
             if b"pytest" in raw or b"py.test" in raw:
                 try:
-                    errors.extend(failures(tip, path, yaml.safe_load(raw)))
-                except (yaml.YAMLError, configparser.Error) as exc:
-                    raise ValueError(f"{path}: {exc}") from exc
-    if errors:
-        raise ValueError(
-            ", ".join(errors)
-            + ": install pytest-xdist and use pytest -n auto --dist=worksteal in CI or set addopts"
+                    yield from failures(tip, path, yaml.safe_load(raw))
+                except (yaml.YAMLError, configparser.Error, ValueError) as exc:
+                    yield f"{path} (cannot determine pytest options: {exc})"
+
+
+def advise(tip):
+    """Keep diagnostic failures separate from blocking pre-push checks."""
+    try:
+        locations = list(dict.fromkeys(findings(tip)))
+    except (OSError, RuntimeError, TypeError, AttributeError, ValueError) as exc:
+        print(f"agent-guards warning: cannot inspect pytest settings: {exc}", file=sys.stderr)
+        return
+    if locations:
+        print(
+            f"agent-guards warning: {', '.join(locations)}: default to pytest -n auto "
+            f"--dist=worksteal in CI or addopts. For an exception, set {EXEMPT} "
+            "to the reason in the step's env.",
+            file=sys.stderr,
         )

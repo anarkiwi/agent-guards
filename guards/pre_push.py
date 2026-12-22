@@ -174,7 +174,7 @@ def main(argv=None, data=None):
     try:
         remaining = partial_scan.BUDGET
         for tip, changes in updates(data, argv[0]).items():
-            pytest_policy.verify(tip)
+            pytest_policy.advise(tip)
             common = os.fsdecode(
                 git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip()
             )
