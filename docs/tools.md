@@ -55,7 +55,7 @@ name, its lines starting `pr-wait:`.
 
 | Kind | Waits for | Exit codes |
 | --- | --- | --- |
-| `pr` | Checks and mergeability for the current PR head. Conflicts and a base ahead of the head end the wait immediately. Each new head gets up to `--settle` for checks to appear within the original timeout. Once the waiter has seen CI on the PR, a head with no checks at the end of that window returns blocked (5). A PR with no observed CI can proceed after the window. `--merge` uses `gh pr merge --match-head-commit <sha> --delete-branch`. After a merge it removes the linked worktree and local branch and fast-forwards the default branch when the checkout's origin matches the PR repository. | 0 merged, or ready without `--merge`; 1 error or merge failed; 2 checks failed; 3 conflict; 4 behind; 5 blocked (review, draft); 6 closed; 7 timeout; 8 already watched; 9 stalled; 10 orphaned |
+| `pr` | Checks and mergeability for the current PR head. Conflicts end the wait. With `--merge`, a behind head waits for its [integration turn](#integration-turns). Each new head gets up to `--settle` for checks to appear within the original timeout. Once the waiter has seen CI on the PR, a head with no checks at the end of that window returns blocked (5). A PR with no observed CI can proceed after the window. `--merge` uses `gh pr merge --match-head-commit <sha> --delete-branch`. After a merge it removes the linked worktree and local branch and fast-forwards the default branch when the checkout's origin matches the PR repository. | 0 merged, or ready without `--merge`; 1 error or merge failed; 2 checks failed; 3 conflict; 4 behind; 5 blocked (review, draft); 6 closed; 7 timeout; 8 already watched; 9 stalled; 10 orphaned |
 | `run` | an Actions run by id; `workflow@ref`, the run of that workflow file for the commit `ref` names (a branch or tag resolved to its head); with `--latest`, the newest run of the workflow (on the branch after `@`), or of the repo with no target. A run not listed yet is waited for up to `--settle`. | 0 success (or skipped/neutral), 1 error, 2 failed (names the failed jobs), 6 cancelled, 7 timeout, 8 already watched, 9 stalled, 10 orphaned |
 | `issue` | an issue or PR to close (`--until closed`, the default), to get a comment newer than the first poll (`comment`, by `--from` only if given), an assignee (`assigned`) or a label (`label:NAME`, any case) | 0 condition met, 1 error, 6 closed before the condition, 7 timeout, 8 already watched, 10 orphaned |
 | `review` | `--until approved`: the PR's decision (each reviewer's latest approving or change-requesting review) is approval; `changes`: a new review requesting changes; `comment` (default): a new review, PR comment or review comment. `--from` limits new items to one login. | 0 the awaited review, 1 error, 2 the opposite decision arrived (changes requested while waiting for approval, or approval while waiting for changes), 6 the PR closed or merged first, 7 timeout, 8 already watched, 10 orphaned |
@@ -66,6 +66,27 @@ name, its lines starting `pr-wait:`.
 
 Every kind exits 143 when stopped by SIGTERM (`agent-wait stop`). The last
 stdout line is `agent-wait: <OUTCOME>: <target>: <what to do next>`.
+
+### Integration turns
+
+`agent-wait pr --merge` queues ready and behind PRs in order of admission per
+GitHub repository and base branch. Initial checks run concurrently. Only
+the owner may return BEHIND or initiate a merge. A queued waiter reports
+WAIT_TURN and the owning PR, continues watching checks and keeps its timeout.
+The owner compares with the base again before merging.
+
+After BEHIND, rebase, push with `--force-with-lease` and restart the merge
+waiter. The reservation survives this handoff and the new head's CI. Other
+exits release it. A ticket expires after 15 minutes without renewal. A
+retargeted PR joins the new base's queue. Progress reports the owner's
+queue time. Plain `pr` remains observational.
+
+Worktrees use the common Git directory under `agent-guards/merge`. Outside
+a checkout the waiter uses `agent-merge` under `XDG_RUNTIME_DIR` or
+`~/.cache`. For independent clones or hosts set `AGENT_MERGE_DIR` for
+both hooks and waiters to the same trusted directory with shared file
+locks and atomic rename. Keep clocks synchronized. Only participants
+sharing that storage coordinate. GitHub branch protection remains authoritative.
 
 ### Polling and progress
 

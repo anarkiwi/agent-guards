@@ -13,6 +13,7 @@ import ci_budget
 import partial_scan
 import ci_versions
 import commits
+import merge_turn
 import pypi_check
 import pypi_inputs
 import pytest_policy
@@ -65,6 +66,36 @@ def branch_updates(data):
         _, tip, destination, old = line.split()
         if destination.startswith("refs/heads/") and tip.strip("0"):
             yield destination.removeprefix("refs/heads/"), tip, old
+
+
+def integration_only(old, tip, base):
+    """A rewritten head exactly matching a clean integration with a newer base."""
+    if not base or commits.git(".", "merge-base", "--is-ancestor", base, tip) is None:
+        return False
+    if commits.git(".", "merge-base", "--is-ancestor", base, old) is not None:
+        return False
+    if commits.git(".", "merge-base", "--is-ancestor", old, tip) is not None:
+        return False
+    merged = commits.git(".", "merge-tree", "--write-tree", base, old)
+    return bool(merged) and merged == git("rev-parse", f"{tip}^{{tree}}")
+
+
+def check_turns(data, remote, destination):
+    outgoing = [(ref, tip, old) for ref, tip, old in branch_updates(data) if old.strip("0")]
+    repo = outgoing and tool_policy.repository(".", destination)
+    if not repo:
+        return
+    for owner in merge_turn.reservations(repo):
+        tracking = f"refs/remotes/{remote}/{owner['base']}"
+        for branch, tip, old in outgoing:
+            if branch in owner["waiting"] and (
+                integration_only(old, tip, owner["base_sha"])
+                or integration_only(old, tip, tracking)
+            ):
+                raise ValueError(
+                    f"defer rebase of {branch}: PR #{owner['number']} owns {owner['base']}; "
+                    f"run agent-wait pr {owner['waiting'][branch]} --merge to wait for your turn"
+                )
 
 
 def updates(data, remote, destination_url=None):
@@ -199,6 +230,7 @@ def main(argv=None, data=None):
             passed = check_results.verified(common, tree)
             if changes:
                 remaining = validate(tip, changes, passed, remaining)
+        check_turns(data, argv[0], destination)
     except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as exc:
         print(f"agent-guards pre-push failed: {exc}", file=sys.stderr)
         return 1

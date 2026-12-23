@@ -867,3 +867,30 @@ def test_unrelated_pr_never_auto_merged(gh):
     script_pr(gh, [ok(pull())])
     assert wait("pr", "7", "--merge", "--guard-update", SHA) == core.BLOCKED
     assert not any(call[:2] == ["pr", "merge"] for call in gh.calls())
+
+
+def test_wait_turn_then_rebase(gh, clock, monkeypatch, capsys):
+    owner = gh_kinds.merge_turn.Turn(REPO, 8)
+    owner.update(pull(head={"ref": "owner", "sha": NEW}), True)
+    script_pr(gh, [ok(pull())], extra=[(COMPARE, [compared(), compared(1)])])
+
+    def release(seconds):
+        clock.advance(seconds)
+        owner.finish()
+
+    monkeypatch.setattr(core, "sleep", release)
+    assert wait("pr", "7", "--merge") == core.BEHIND
+    assert "WAIT_TURN: main reserved by PR #8" in last(capsys)[1]
+    assert not [c for c in gh.calls() if c[:2] == ["pr", "merge"]]
+    assert gh_kinds.merge_turn.reservations(REPO)[0]["number"] == 7
+    script_pr(
+        gh, [ok(pull())], [checks(check(conclusion="failure"))], extra=[(COMPARE, [compared(1)])]
+    )
+    assert wait("pr", "7", "--merge") == core.FAILED
+    assert not gh_kinds.merge_turn.reservations(REPO)
+
+
+def test_base_moves_during_admission(gh):
+    script_pr(gh, [ok(pull())], extra=[(COMPARE, [compared(), compared(1)])])
+    assert wait("pr", "7", "--merge") == core.BEHIND
+    assert not [c for c in gh.calls() if c[:2] == ["pr", "merge"]]

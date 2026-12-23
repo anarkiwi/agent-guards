@@ -13,6 +13,7 @@ import subprocess
 import sys
 import urllib.parse
 
+import merge_turn
 import waiters
 import watch_core as core
 from watch_core import Seen, Transient, Verdict, duration
@@ -416,6 +417,7 @@ class PullRequest(Target):
         self.head = None
         self.merged_head = None
         self.behind = 0
+        self.turn = merge_turn.Turn(self.repo, self.number) if args.merge else None
 
     def fetch(self):
         """(pull, checks): checks are check runs and commit statuses of the head."""
@@ -447,6 +449,16 @@ class PullRequest(Target):
         found = self.api.get(f"repos/{self.repo}/compare/{base}...{pull['head']['sha']}?per_page=1")
         return (found or {}).get("behind_by", 0)
 
+    def behind_verdict(self, pull):
+        ref = pull["base"]["ref"]
+        return Verdict(
+            core.BEHIND,
+            "BEHIND",
+            f"{ref} has {self.behind or 'new'} commit(s) this branch lacks, so its checks "
+            f"do not cover the merge; rebase onto origin/{ref} and force-push (or "
+            "`gh pr update-branch --rebase`), then wait again",
+        )
+
     def decide(self, pull, counts, failed):  # pylint: disable=too-many-return-statements
         """The Verdict for a final state, else None to keep waiting."""
         mergeable = {True: "MERGEABLE", False: "CONFLICTING"}.get(pull.get("mergeable"), "UNKNOWN")
@@ -462,15 +474,12 @@ class PullRequest(Target):
                 "has merge conflicts with its base; rebase onto the base branch, resolve, "
                 "force-push, then wait again",
             )
-        if self.behind or merge_state == "BEHIND":
-            ref = pull["base"]["ref"]
-            return Verdict(
-                core.BEHIND,
-                "BEHIND",
-                f"{ref} has {self.behind or 'new'} commit(s) this branch lacks, so its checks "
-                f"do not cover the merge; rebase onto origin/{ref} and force-push (or "
-                "`gh pr update-branch --rebase`), then wait again",
-            )
+        if self.turn and (pull.get("draft") or merge_state == "DRAFT"):
+            return Verdict(core.BLOCKED, "BLOCKED", "mark the draft ready before merging")
+        if (self.behind or merge_state == "BEHIND") and not (
+            self.turn and (failed or merge_state == "BLOCKED")
+        ):
+            return self.behind_verdict(pull)
         if failed:
             return Verdict(
                 core.FAILED,
@@ -508,6 +517,28 @@ class PullRequest(Target):
             return Verdict(core.ERROR, "MERGE_FAILED", "gh pr merge failed; see its error above")
         return None
 
+    def coordinate(self, pull, verdict):
+        """Reserve integration across the BEHIND exit and the rebased head's CI."""
+        eligible = verdict and verdict.outcome in ("READY", "BEHIND")
+        previous = self.turn.owner
+        owner = self.turn.update(pull, eligible)
+        if not owner or (verdict and not eligible):
+            return verdict, None
+        if owner != int(self.number):
+            return None, f"WAIT_TURN: {pull['base']['ref']} reserved by PR #{owner}"
+        if owner != previous:
+            print(
+                f"PR #{owner} owns {pull['base']['ref']} after "
+                f"{duration(self.turn.wait_seconds)} in the merge queue",
+                file=sys.stderr,
+                flush=True,
+            )
+        if verdict and verdict.outcome == "READY":
+            self.behind = self.behind_by(pull)
+            if self.behind:
+                return self.behind_verdict(pull), None
+        return verdict, None
+
     def check(self):
         pull, checks = self.fetch()
         head = pull["head"]["sha"]
@@ -521,6 +552,9 @@ class PullRequest(Target):
         self.saw_checks |= bool(checks)
         counts, failed, pending = tally(checks)
         verdict = self.decide(pull, counts, failed)
+        waiting = None
+        if self.turn:
+            verdict, waiting = self.coordinate(pull, verdict)
         if verdict and verdict.outcome == "READY" and self.args.merge:
             if self.args.guard_update and (
                 not counts["passed"]
@@ -536,6 +570,9 @@ class PullRequest(Target):
                 verdict = self.merge(head)
                 if verdict is None:
                     return self.check()
+        return self.summary(pull, counts, pending, verdict, waiting)
+
+    def summary(self, pull, counts, pending, verdict, waiting):
         total = sum(counts.values())
         passed = f"{counts['passed']}/{total} passed"
         text, key, stalled = pending_summary(
@@ -548,6 +585,8 @@ class PullRequest(Target):
         else:
             merge_state = (pull.get("mergeable_state") or "unknown").lower()
             line = key = f"{passed}; merge state {merge_state}"
+        if waiting:
+            return Seen(f"{waiting}; {key}", f"{waiting}; {line}", stalled)
         return Seen(key, line, verdict or stalled)
 
 
@@ -569,7 +608,16 @@ def wait_pr(argv, prog="agent-wait"):
     add_common(parser)
     args = parser.parse_args(argv)
     target = PullRequest(args, Api())
-    verdict, url, pull = target.watch(f"pr#{target.number}", args.pr)
+    handoff = False
+    try:
+        try:
+            verdict, url, pull = target.watch(f"pr#{target.number}", args.pr)
+            handoff = verdict.code == core.BEHIND
+        finally:
+            if target.turn:
+                target.turn.finish(handoff)
+    except (OSError, ValueError) as err:
+        raise GhError(f"PR integration failed: {err}") from err
     return verdict, url, {"pull": pull, "merge": args.merge}
 
 
