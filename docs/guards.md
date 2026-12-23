@@ -302,6 +302,15 @@ to appear. Use `agent-wait run <run-id>` on an existing run and batch changes
 locally. For a stall or billing block, run [local CI](tools.md#agent-ci).
 Report gaps and obtain explicit approval before merging on local results.
 
+### Integration rewrites on push
+
+For a [queued PR](tools.md#integration-turns) whose turn has yet to arrive,
+pre-push defers a non-fast-forward update when the new tree exactly
+matches Git's clean merge of the old tip with the advanced base. The guard
+checks the reserved base SHA and the local remote-tracking ref. It allows
+substantive changes and skips rewrites it cannot establish from local
+objects. Server-side branch updates do not run the local hook.
+
 ### Pylint on push
 
 For added or modified Python files the hook runs local `pylint` once per
