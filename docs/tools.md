@@ -209,3 +209,32 @@ Standard output contains JSON Lines. Redirect it outside the scanned root.
 Progress goes to standard error. `--inventory` includes allocated and exclusive
 bytes, discounting hard links outside each retained worktree for the latter.
 A repo error or failed GitHub verification produces a nonzero exit.
+
+### Retained worktrees
+
+Use the [build helper](cache.md) to share dependency caches and create a
+disposable diagnostics directory. Add `--inventory` to report per-directory
+`allocated`, `exclusive`, `latest` and `marked` fields under `artifacts`.
+These sizes describe the directory before cleanup and overlap the worktree
+total if retained. A separate `orphan` row identifies an unregistered directory
+under `.claude/worktrees` without a nested checkout. These rows are report-only,
+including in apply mode. Review them for durable data and external users.
+
+Add `--expire-artifacts` to preview removal in retained worktrees. Add
+`--apply` to perform it alongside the regular merged-worktree sweep.
+The same activity snapshot and `--hours` inactivity window cover the whole
+checkout. Only verified open PRs and unmerged branches qualify. Active,
+locked, dirty, detached, nested and unverified worktrees are protected.
+The following directories must be owner-controlled, ignored by Git and
+free of tracked entries.
+
+| Directories | Required marker |
+| --- | --- |
+| `target`, `out/target`, `out/cargo-target`, `out/target-release` | Cargo cache signature in `CACHEDIR.TAG` |
+| `.venv`, `out/venv` | Home entry in `pyvenv.cfg` |
+| `.agent-tmp` | Helper-created `.agent-guards-owned` with version `v1` |
+
+Treat everything inside these directories as disposable when enabling expiry.
+The sweep leaves the shared Git cache, other ignored paths and ordinary
+untracked files alone in retained checkouts. Deploy `sweep_artifacts.py`
+and `sweep_orphans.py` alongside the other sweep modules.

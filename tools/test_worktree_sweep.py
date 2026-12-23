@@ -89,3 +89,14 @@ def test_blocked(options, monkeypatch):
         cli.main(options)
     with pytest.raises(SystemExit):
         cli.main([*options, "--hours", "0"])
+
+
+def test_orphan_only(options, monkeypatch, capsys):
+    repo = Path(options[1]) / "repo"
+    (repo / ".git/worktrees").rmdir()
+    folder = repo / ".claude/worktrees/leftover"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(cli.sweep_orphans, "_registered", lambda *_: set())
+    assert cli.main([*options, "--inventory", "--apply", "--expire-artifacts"]) == 0
+    row = json.loads(capsys.readouterr().out)
+    assert row["action"] == "orphan" and row["allocated"] > 0 and folder.exists()

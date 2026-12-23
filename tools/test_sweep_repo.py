@@ -2,9 +2,12 @@
 
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import sweep_artifacts
+import worktree_sweep
 import sweep_repo
 
 
@@ -139,3 +142,64 @@ def test_read_only_build_directory(pair, monkeypatch):
     monkeypatch.setattr(sweep_repo.os, "access", lambda path, mode: Path(path) != build)
     assert run(repo)["reason"] == "worktree directory not writable"
     assert str(tree) in git(repo, "worktree", "list", "--porcelain")
+
+
+def inspect_artifacts(pair, apply=True, busy=False):
+    repo, _ = pair
+    row = run(repo, check=lambda *_: "unmerged")
+    args = SimpleNamespace(root=repo.parent, inventory=True, expire_artifacts=True, apply=apply)
+    sweep_artifacts.inspect_tree(repo, row, args, lambda _: busy, worktree_sweep.usage)
+    return row["artifacts"]
+
+
+def make_output(tree, name, marker, ignored=True):
+    folder = tree / name
+    folder.mkdir(parents=True)
+    contents = {
+        "pyvenv.cfg": "home = /usr/bin",
+        "CACHEDIR.TAG": "Signature: 8a477f597d28d172789f06886806bc55",
+    }
+    (folder / marker).write_text(contents.get(marker, "v1\n"))
+    if ignored:
+        with (tree / ".gitignore").open("a") as rules:
+            rules.write(f"/{name}/\n")
+    return folder
+
+
+def test_expire(pair):
+    _, tree = pair
+    for name, marker in sweep_artifacts.MARKERS.items():
+        make_output(tree, name, marker)
+    sibling = make_output(tree, "out/target-private", "notes")
+    git(tree, "add", ".gitignore")
+    git(tree, "commit", "-qm", "ignore generated outputs")
+    source = tree / "notes.py"
+    source.write_text("draft")
+    before = inspect_artifacts(pair, apply=False)
+    assert len(before) == len(sweep_artifacts.MARKERS)
+    assert all(x["action"] == "eligible" and x["allocated"] for x in before.values())
+    assert all(x["action"] == "kept" for x in inspect_artifacts(pair, busy=True).values())
+    removed = inspect_artifacts(pair)
+    assert all(
+        removed[name]["action"] == "removed" and not (tree / name).exists() for name in before
+    )
+    assert source.read_text() == "draft"
+    assert (sibling / "notes").is_file()
+
+
+def test_keep_artifacts(pair):
+    _, tree = pair
+    make_output(tree, ".venv", "pyvenv.cfg", ignored=False)
+    make_output(tree, "target", "source")
+    make_output(tree, ".agent-tmp", ".agent-guards-owned").joinpath(
+        ".agent-guards-owned"
+    ).write_text("private")
+    tracked = make_output(tree, "out/target", "CACHEDIR.TAG") / "source"
+    tracked.write_text("tracked")
+    git(tree, "add", "-f", ".gitignore", str(tracked))
+    git(tree, "commit", "-qm", "add source")
+    (tree / "out/venv").symlink_to(tree / ".venv")
+    items = inspect_artifacts(pair)
+    assert len(items) == 4
+    assert all(x["action"] == "kept" for x in items.values())
+    assert tracked.read_text() == "tracked"
