@@ -13,12 +13,13 @@ import subprocess
 import sys
 import urllib.parse
 
+import waiters
 import watch_core as core
 from watch_core import Seen, Transient, Verdict, duration
 
 GH_TIMEOUT = 120
 DEFAULT_JOB_MINUTES = 360
-QUEUE_LIMIT = 15 * 60
+QUEUE_LIMIT = waiters.QUEUE_LIMIT
 STALL_GRACE = 5 * 60
 SETTLE = 120
 SINCE_SLACK = 600

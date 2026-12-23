@@ -60,14 +60,20 @@ def changed_inputs(base, tip):
         )
 
 
-def updates(data, remote, destination_url=None):
-    plans = defaultdict(set)
-    dependencies = set()
-    sources = set()
+def branch_updates(data):
     for line in data.decode(errors="surrogateescape").splitlines():
         _, tip, destination, old = line.split()
-        if not destination.startswith("refs/heads/") or not tip.strip("0"):
-            continue
+        if destination.startswith("refs/heads/") and tip.strip("0"):
+            yield destination.removeprefix("refs/heads/"), tip, old
+
+
+def updates(data, remote, destination_url=None):
+    plans = defaultdict(set)
+    branches = set()
+    dependencies = set()
+    sources = set()
+    for branch, tip, old in branch_updates(data):
+        branches.add(branch)
         changes = plans[tip]
         for path, before, after in changed_inputs(baseline(tip, old, remote), tip):
             if any(path.match(pattern) for pattern in INPUTS):
@@ -83,7 +89,7 @@ def updates(data, remote, destination_url=None):
     tool_policy.verify(sources, destination_url or remote, blobs)
     if dependencies:
         pypi_check.verify(dependencies, blobs)
-    return plans
+    return plans, branches
 
 
 def workspaces(root, changes, env):
@@ -180,9 +186,10 @@ def main(argv=None, data=None):
     data = sys.stdin.buffer.read() if data is None else data
     try:
         remaining = partial_scan.BUDGET
-        plans = updates(data, argv[0], argv[1] if len(argv) > 1 else None)
-        if plans:
-            ci_budget.advise(argv[1] if len(argv) > 1 else argv[0])
+        destination = argv[1] if len(argv) > 1 else argv[0]
+        plans, branches = updates(data, argv[0], destination)
+        if branches and not ci_budget.admit(destination, branches):
+            return 1
         for tip, changes in plans.items():
             pytest_policy.advise(tip)
             common = os.fsdecode(

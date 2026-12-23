@@ -272,11 +272,35 @@ Local uncommitted files and generated inputs outside the snapshot are unavailabl
 The repository's own pre-push hook receives the original arguments and input
 after these checks pass.
 
-On branch pushes to GitHub, the guard checks the latest completed pull request
-workflow for a job that GitHub refused to start because of billing or spending
-limits. It warns once per push. Missing API access, network failures and an
-empty history leave the push unchanged. Silence does not establish available
-budget. See [local CI](tools.md) for verification.
+### GitHub Actions queue on push
+
+The guard reads the latest 100 Actions runs and considers push and pull request
+runs from the destination repository. Tags and deletions skip admission.
+It never dispatches a workflow or retries a push.
+
+| Evidence | Decision |
+| --- | --- |
+| Queued work on a destination branch | Defer the whole push and link the existing run |
+| Other branches queued with workers active | Warn and allow |
+| Overdue queue with no active worker observed | Defer pushes across the repository and suggest local CI |
+| Explicit billing failure on the latest completed PR workflow | Warn and offer local CI |
+| Incomplete API data | Warn and allow unless queued work already establishes a reason to defer |
+
+The guard checks jobs in running workflows and the oldest queued workflow.
+It compares the oldest unassigned job with the queue limit shared with
+`agent-wait` (15 minutes). The last successful run of the same workflow
+extends that limit for matching runner labels. A matching worker that started
+since the job was queued also rules out a stall. For a queued first attempt
+without jobs, the guard uses the run creation time and considers all labels.
+A stall can indicate runner scarcity or an outage. Only GitHub's billing
+message establishes a billing block.
+
+Worktrees share a locked snapshot per destination in the common Git directory
+for 60 seconds, including failed lookups. A refresh allows eight API requests
+within six seconds. Newly queued work and recovery can take one cache interval
+to appear. Use `agent-wait run <run-id>` on an existing run and batch changes
+locally. For a stall or billing block, run [local CI](tools.md#agent-ci).
+Report gaps and obtain explicit approval before merging on local results.
 
 ### Pylint on push
 
