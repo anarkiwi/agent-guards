@@ -186,3 +186,26 @@ process trees for the orphan cases. `test_smoke_github.py`, skipped unless
 `AGENT_WAIT_SMOKE=1`, runs the GitHub kinds with the real `gh` against
 finished public targets in anarkiwi/agent-guards, read-only.
 
+
+## Scheduled worktree maintenance
+
+Run `python3 tools/worktree_sweep.py --root /scratch/claude --state /var/lib/sweep/claude --activity /run/sweep/active --dry-run --inventory` as the checkout owner.
+Use one private state directory per root. Discovery stops at checkout boundaries
+and searches up to four directory levels below the root. Each repository is
+locked separately. The activity file contains absolute paths in use, decimal
+open inode numbers on the root filesystem and a final line reading `complete`.
+Generate it from trusted host activity immediately before scanning.
+
+The default is a dry run. `--apply` removes eligible linked worktrees including
+untracked and ignored data and drops the matching local branch. Remote branches
+are untouched. GitHub CLI access is required. A merged PR must match the owner,
+repository, default branch and exact local tip. For branches without a PR,
+ancestry must be verified on separate runs. Both merge age and file inactivity
+must reach `--hours` (minimum and default 24). Locked and detached checkouts,
+tracked edits, nested repositories, unsafe paths and unwritable directories are
+retained. Use `git worktree lock` to reserve a checkout across idle periods.
+
+Standard output contains JSON Lines. Redirect it outside the scanned root.
+Progress goes to standard error. `--inventory` includes allocated and exclusive
+bytes, discounting hard links outside each retained worktree for the latter.
+A repo error or failed GitHub verification produces a nonzero exit.
