@@ -23,7 +23,7 @@ jobs:
           pytest -n auto --dist=worksteal --cov=agent_cache --cov=min_comments --cov=format_check --cov=commits
           --cov=durable_comments --cov=worktree_guard --cov=worktree_prune
           --cov=docker_mount_guard --cov=wait_guard --cov=commit_msg --cov=pre_commit
-          --cov=pypi_check --cov=pypi_inputs --cov=check_results --cov=partial_scan --cov=pre_push --cov=ci_budget --cov=rust_format --cov=pre_merge_commit --cov=ref_transaction --cov=git_wrapper
+          --cov=pypi_check --cov=pypi_inputs --cov=check_results --cov=partial_scan --cov=pre_push --cov=ci_budget --cov=merge_turn --cov=rust_format --cov=pre_merge_commit --cov=ref_transaction --cov=git_wrapper
           --cov=hook_bypass_guard --cov=waiters --cov=ci_versions
           --cov=pytest_policy --cov=tool_policy --cov=tool_inputs --cov=tool_version_guard --cov-fail-under=85
       - run: pysayme check --behaviour

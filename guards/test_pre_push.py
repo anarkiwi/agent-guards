@@ -143,3 +143,39 @@ jobs:
     tip = commit(repo, "example.py", '"""Module."""\n')
     assert pre_push.main(["origin"], update(tip)) == 1
     assert "pylint==1.2.3" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("tracking", [False, True])
+def test_integration_turn(repo, monkeypatch, capfd, tracking):
+    monkeypatch.chdir(repo)
+    commit(repo, "README", "root")
+    git(repo, "switch", "-c", "topic")
+    commit(repo, "feature", "work")
+    old = commit(repo, "feature", "ready")
+    git(repo, "switch", "main")
+    base = commit(repo, "README", "upstream")
+    if tracking:
+        git(repo, "fetch", ".", "main:refs/remotes/origin/main")
+    git(repo, "switch", "topic")
+    git(repo, "rebase", "main")
+    tip = sh("git rev-parse HEAD", repo).stdout.strip()
+    monkeypatch.setenv("AGENT_MERGE_DIR", str(repo / ".git" / "queue"))
+    owner = pre_push.merge_turn.Turn("org/repo", 42)
+    waiting = pre_push.merge_turn.Turn("org/repo", 43)
+    target = {"ref": "main", "sha": None if tracking else base}
+    owner.update({"base": target, "head": {"ref": "owner", "sha": old}}, True)
+    waiting.update({"base": target, "head": {"ref": "topic", "sha": old}}, True)
+    monkeypatch.setattr(pre_push.ci_budget, "admit", lambda *_: True)
+    argv = ["origin", "https://github.com/Org/Repo.git"]
+    pending = update(tip, old, "refs/heads/topic")
+    assert pre_push.main(argv, update(tip, old, "refs/heads/owner") + pending) == 1
+    assert "PR #42 owns main; run agent-wait pr 43 --merge" in capfd.readouterr().err
+    assert pre_push.main(argv, update(tip, old, "refs/heads/owner")) == 0
+    fixed = commit(repo, "feature", "fix")
+    assert pre_push.main(argv, update(fixed, old, "refs/heads/topic")) == 0
+    assert pre_push.main(argv, update(fixed, tip, "refs/heads/topic")) == 0
+    assert pre_push.main(argv, update(base, old, "refs/heads/topic")) == 0
+    owner.finish()
+    assert pre_push.main(argv, pending) == 0
+    assert not pre_push.integration_only(old, old, base)
+    assert not pre_push.integration_only(old, tip, "a" * 40)
