@@ -45,7 +45,8 @@ must be passed to all sub-agents.
     * always keep the main checkout to date. after every merge refresh main.
     * never work in main. use git worktrees and branches always, and delete them locally and remotely when you're done (preferably enable delete-branch-after-merge on the repo).
     * commit and push to PRs, always watch PR status and fix broken tests and merge on green.
-    * if Actions reports a billing or budget block, run `agent-wait cmd -- agent-ci` on the PR head. Offer to merge on green local CI and require explicit user approval for that exception. Report skipped or unsupported jobs and respect branch protection.
+    * when CI is busy, batch changes. If a push is deferred for queued CI, wait for the existing run with `agent-wait run <run-id>`. Never push probe commits or dispatch workflows to test availability.
+    * if Actions reports a billing or budget block or pre-push reports a suspected CI stall, keep commits local and run `agent-wait cmd -- agent-ci` on the intended PR head. Offer to merge on green local CI and require explicit user approval for that exception. Report skipped or unsupported jobs and respect branch protection.
     * merge a PR only through `agent-wait pr <PR> --merge` (see waiting and verifying), and act on its exit (conflict or behind: rebase; failed checks: fix). it also removes the merged branch's worktree and local branch and refreshes main.
     * must have dependabot and CI tests. if the tests involve non-trivial software installs or configs, they must run in Docker and must be leverage multistage to reduce rebuild times for dependencies. 
     * if a public: must not include any copyrighted material, but you can can retrieve and cache for fixtures.

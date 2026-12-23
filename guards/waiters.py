@@ -9,6 +9,7 @@ import os
 import re
 from pathlib import Path
 
+QUEUE_LIMIT = 15 * 60
 POLICY_ENV = "AGENT_GUARDS_POLICY"
 NAME = re.compile(r"[a-z][a-z0-9-]*")
 LOOPS = ("polling", "any")

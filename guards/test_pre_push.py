@@ -49,6 +49,23 @@ def test_new_branch_and_chaining(workspace, monkeypatch):
     assert (workspace / "updates").read_bytes() == data
 
 
+def test_admission_uses_destination_branches(workspace, monkeypatch):
+    tip = commit(workspace, "README", "notes")
+    ignored = update(ZERO, tip, "refs/heads/removed") + update(tip, dest="refs/tags/v1")
+    data = ignored + update(tip) + update(tip, dest="refs/heads/team/topic")
+    calls = []
+
+    def defer(remote, branches):
+        calls.append((remote, branches))
+        return False
+
+    monkeypatch.setattr(pre_push.ci_budget, "admit", defer)
+    own_hook(workspace, "exit 7", "pre-push")
+    assert pre_push.main(["origin", "url"], ignored) == 7
+    assert pre_push.main(["origin", "url"], data) == 1
+    assert calls == [("url", {"main", "team/topic"})]
+
+
 def test_changes_and_multiple_refs(workspace):
     base = commit(workspace, "lib/src/lib.rs", "pub fn ok() {}\n")
     git(workspace, "fetch", ".", "main:refs/remotes/origin/main")
@@ -56,8 +73,8 @@ def test_changes_and_multiple_refs(workspace):
     stage(workspace, ".cargo/config.toml", "")
     git(workspace, "rm", "lib/src/lib.rs")
     tip = commit(workspace, "rust-toolchain.toml", "")
-    plan = pre_push.updates(update(tip), "origin")
-    assert plan == pre_push.updates(update(tip) + update(tip, base), "origin")
+    plan, branches = pre_push.updates(update(tip), "origin")
+    assert (plan, branches) == pre_push.updates(update(tip) + update(tip, base), "origin")
     assert list(plan) == [tip]
     assert {str(p) for p in plan[tip]} == {
         ".cargo/config.toml",
