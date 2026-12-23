@@ -3,6 +3,7 @@
 !guards/*.py
 !tools/pr_wait.py
 !tools/agent_wait.py
+!tools/agent-ci
 !tools/gh_kinds.py
 !tools/watch_core.py
 !fleet/known_hosts.py

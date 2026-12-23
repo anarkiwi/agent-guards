@@ -1,0 +1,33 @@
+#!/bin/bash
+set -euo pipefail
+
+options=()
+while getopts 'W:j:h' option; do
+    case "$option" in
+        W|j) options+=("-$option" "$OPTARG") ;;
+        h) echo "Usage: agent-ci [-W workflow] [-j job]"; exit 0 ;;
+        *) exit 2 ;;
+    esac
+done
+shift "$((OPTIND - 1))"
+if (( $# )); then
+    echo "Usage: agent-ci [-W workflow] [-j job]" >&2
+    exit 2
+fi
+command -v act >/dev/null || { echo "Install nektos/act to run agent-ci" >&2; exit 127; }
+
+root=$(git rev-parse --show-toplevel)
+cache=$(git rev-parse --path-format=absolute --git-path agent-ci)
+mkdir -p "$cache"
+work=$(mktemp -d "$cache/run.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+git clone -q --no-local --depth 1 "$root" "$work/src"
+cd "$work"
+echo "agent-ci: pull_request at $(git -C src rev-parse HEAD)"
+env -i PATH="$PATH" HOME="$work" XDG_CACHE_HOME="$cache" \
+    act pull_request -C src --container-daemon-socket - \
+    --secret GITHUB_TOKEN= --secret-file /dev/null --env-file /dev/null \
+    --var-file /dev/null --input-file /dev/null \
+    -P ubuntu-latest=catthehacker/ubuntu:act-latest \
+    -P ubuntu-24.04=catthehacker/ubuntu:act-24.04 \
+    -P ubuntu-22.04=catthehacker/ubuntu:act-22.04 "${options[@]}"

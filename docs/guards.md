@@ -272,6 +272,12 @@ Local uncommitted files and generated inputs outside the snapshot are unavailabl
 The repository's own pre-push hook receives the original arguments and input
 after these checks pass.
 
+On branch pushes to GitHub, the guard checks the latest completed pull request
+workflow for a job that GitHub refused to start because of billing or spending
+limits. It warns once per push. Missing API access, network failures and an
+empty history leave the push unchanged. Silence does not establish available
+budget. See [local CI](tools.md) for verification.
+
 ### Pylint on push
 
 For added or modified Python files the hook runs local `pylint` once per
