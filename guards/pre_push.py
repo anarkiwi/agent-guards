@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 import check_results
+import ci_budget
 import partial_scan
 import ci_versions
 import commits
@@ -179,7 +180,10 @@ def main(argv=None, data=None):
     data = sys.stdin.buffer.read() if data is None else data
     try:
         remaining = partial_scan.BUDGET
-        for tip, changes in updates(data, argv[0], argv[1] if len(argv) > 1 else None).items():
+        plans = updates(data, argv[0], argv[1] if len(argv) > 1 else None)
+        if plans:
+            ci_budget.advise(argv[1] if len(argv) > 1 else argv[0])
+        for tip, changes in plans.items():
             pytest_policy.advise(tip)
             common = os.fsdecode(
                 git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip()

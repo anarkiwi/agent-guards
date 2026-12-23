@@ -1,7 +1,9 @@
 """Tests for render.py over this repo's policy, guards and directives template."""
 
 import json
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -139,7 +141,7 @@ def test_installed_layout_and_modes(tree):
         )
     }
     tools = {f"{render.GUARD_DIR}/{name}" for name in render.TOOLS}
-    executables = guards | tools | {render.PR_WAIT, render.AGENT_WAIT}
+    executables = guards | tools | {render.PR_WAIT, render.AGENT_WAIT, render.AGENT_CI}
     hooks = {f"{render.GIT_HOOKS}/{hook}" for hook in render.GIT_HOOK_MODULES}
     executables |= {render.KNOWN_HOSTS, render.GIT_WRAPPER} | hooks
     share.add(f"{render.GUARD_DIR}/policy.json")
@@ -291,3 +293,45 @@ def test_progress_line_per_file(tmp_path, capsys):
     assert lines[0].startswith("render [1/")
     assert lines[-1].endswith("/usr/local/share/agent-guards/opencode/AGENTS.md")
     assert "755 /usr/local/bin/pr-wait" in "\n".join(lines)
+
+
+@pytest.mark.parametrize("result", [0, 42])
+def test_agent_ci_runs_committed_workflow(tree, tmp_path, monkeypatch, result):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    workflow = repo / ".github/workflows/ci.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("committed", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-qm", "ci"],
+        cwd=repo,
+        check=True,
+    )
+    workflow.write_text("dirty", encoding="utf-8")
+    (repo / ".env").touch()
+    act = tmp_path / "act"
+    act.write_text(
+        "#!/bin/sh\n"
+        'test -z "$GH_TOKEN" && test ! -e src/.env || exit 1\n'
+        "cat src/.github/workflows/ci.yml\n"
+        'echo " $*"\n'
+        f"exit {result}\n",
+        encoding="utf-8",
+    )
+    act.chmod(0o755)
+    monkeypatch.setenv("GH_TOKEN", "private")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    run = subprocess.run(
+        [tree / render.AGENT_CI, "-j", "tools"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == result, run.stderr
+    assert "committed pull_request -C src" in run.stdout
+    assert "--secret GITHUB_TOKEN= --secret-file /dev/null" in run.stdout
+    assert run.stdout.rstrip().endswith("-j tools")
+    assert not list((repo / ".git/agent-ci").glob("run.*"))

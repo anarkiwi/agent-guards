@@ -2,6 +2,27 @@
 
 Commands installed into the image for sessions to call.
 
+## agent-ci
+
+Install [nektos/act](https://nektosact.com/installation/) on the client PATH
+and start Docker. Run from a trusted checkout after committing your changes.
+
+    agent-wait cmd -- agent-ci
+    agent-wait cmd -- agent-ci -W .github/workflows/ci.yml -j guards
+
+The helper prints the tested commit and runs the repository's pull request
+workflows with act in a shallow clone of HEAD. It passes through act's exit
+status. The second command selects one workflow and job for diagnosis.
+Uncommitted files, user configuration, local secrets and the host Docker
+socket are excluded from the job containers. Action caches live under
+the worktree's Git directory.
+
+Compare the completed jobs with the expected PR checks before offering a
+local merge. Report any skipped or unavailable checks. Local runs use
+Ubuntu container images and a simulated event. GitHub's merge commit,
+event payload, hosted services, credentials and runner tools may differ.
+Jobs requiring Docker access need separate verification.
+
 ## agent-wait
 
 `tools/agent_wait.py`, installed at `/usr/local/lib/agent-guards/agent_wait.py`
