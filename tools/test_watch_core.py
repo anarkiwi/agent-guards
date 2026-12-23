@@ -174,7 +174,7 @@ def test_claim_refuses_a_live_holder_and_takes_over_a_dead_one(sleeper):
 
 def test_guard_gives_up_on_a_stuck_lock(tmp_path):
     (tmp_path / ".guard").touch()
-    with open(tmp_path / ".guard", encoding="utf-8") as stuck:
+    with open(tmp_path / ".guard", "r+", encoding="utf-8") as stuck:
         fcntl.flock(stuck, fcntl.LOCK_EX)
         start = time.monotonic()
         with core.Guard(tmp_path, patience=0.2):

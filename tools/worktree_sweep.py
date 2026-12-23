@@ -10,17 +10,24 @@ import time
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent.parent / "guards"))
+import sweep_artifacts  # pylint: disable=wrong-import-position
+import sweep_orphans  # pylint: disable=wrong-import-position
 import sweep_github  # pylint: disable=wrong-import-position
 import sweep_repo  # pylint: disable=wrong-import-position
 
 
-def repositories(root):
+def repositories(root, inventory=False):
     """Stop at primary checkouts. Linked checkouts are found through their common repo."""
     for folder, dirs, files in os.walk(root):
         repo = Path(folder)
         if ".git" in dirs or ".git" in files:
             dirs.clear()
-            if (repo / ".git/worktrees").is_dir() and repo.stat().st_uid == os.getuid():
+            if not (repo / ".git").is_dir() or (repo / ".git").is_symlink():
+                continue
+            if repo.stat().st_uid == os.getuid() and (
+                (repo / ".git/worktrees").is_dir()
+                or (inventory and (repo / ".claude/worktrees").is_dir())
+            ):
                 yield repo
         elif len(repo.relative_to(root).parts) >= 4:
             dirs.clear()
@@ -79,10 +86,20 @@ def _inspect(repo, args, busy):
     with (state / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         path = state / "ancestry.json"
+        if args.inventory:
+            yield from sweep_orphans.discover(repo)
+        if not (repo / ".git/worktrees").is_dir():
+            return
         old = json.loads(path.read_text()) if path.exists() else {}
         new = {}
         check = aged(sweep_github.checker(repo, args.hours), old, new, args.hours)
-        yield from sweep_repo.sweep(repo, args.root, args.apply, check, busy)
+        for row in sweep_repo.sweep(repo, args.root, args.apply, check, busy):
+            if (args.inventory or args.expire_artifacts) and row["action"] == "kept":
+                try:
+                    sweep_artifacts.inspect_tree(repo, row, args, busy, usage)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    row.update(action="error", reason=str(exc))
+            yield row
         if args.apply:
             temp = path.with_suffix(".tmp")
             temp.write_text(json.dumps(new))
@@ -126,6 +143,7 @@ def main(argv=None):
     parser.add_argument("--activity", required=True, type=Path)
     parser.add_argument("--hours", type=int, default=24)
     parser.add_argument("--inventory", action="store_true")
+    parser.add_argument("--expire-artifacts", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--dry-run", action="store_true")
@@ -134,7 +152,7 @@ def main(argv=None):
         parser.error("run as owner with canonical root and at least 24 hours retention")
     busy = snapshot(args)
     start = time.monotonic()
-    repos = sorted(repositories(args.root))
+    repos = sorted(repositories(args.root, args.inventory))
     counts = collections.Counter()
     for i, repo in enumerate(repos, 1):
         print(f"[{i}/{len(repos)}] {repo} {time.monotonic()-start:.1f}s", file=sys.stderr)

@@ -20,7 +20,7 @@ OPERATIONS = (
 )
 
 
-def _git(repo, *args):
+def git(repo, *args):
     ok, out, err = prune.git(repo, "--no-optional-locks", *args)
     if not ok:
         raise RuntimeError(prune.why(err))
@@ -70,24 +70,24 @@ def _protect(repo, root, record, default):
     path = Path(record["worktree"])
     if repo.is_relative_to(path) or not _inside(path, root) or (path / ".git").is_symlink():
         return "unsafe worktree path"
-    history = _git(repo, "reflog", "show", "-2", "--format=%H", ref).splitlines()
+    history = git(repo, "reflog", "show", "-2", "--format=%H", ref).splitlines()
     if len(history) < 2 or history[0] != record.get("HEAD"):
         return "no verified branch advancement"
     return None
 
 
 def _changed(repo, path, record):
-    admin = Path(_git(path, "rev-parse", "--absolute-git-dir"))
+    admin = Path(git(path, "rev-parse", "--absolute-git-dir"))
     if admin.parent != repo / ".git/worktrees" or admin.resolve(strict=True) != admin:
         return "foreign worktree"
     if any((admin / name).exists() for name in OPERATIONS):
         return "operation in progress"
     if any(
         entry.startswith("S ") or entry[:1].islower()
-        for entry in _git(path, "ls-files", "-v", "-z").split("\0")
+        for entry in git(path, "ls-files", "-v", "-z").split("\0")
     ):
         return "hidden index entries"
-    if _git(
+    if git(
         path,
         "-c",
         "core.fsmonitor=false",
@@ -98,8 +98,8 @@ def _changed(repo, path, record):
     ):
         return "tracked changes"
     if (
-        _git(path, "symbolic-ref", "HEAD") != record["branch"]
-        or _git(path, "rev-parse", "HEAD") != record["HEAD"]
+        git(path, "symbolic-ref", "HEAD") != record["branch"]
+        or git(path, "rev-parse", "HEAD") != record["HEAD"]
         or record not in _records(repo)
     ):
         return "worktree changed"
@@ -109,13 +109,13 @@ def _changed(repo, path, record):
 def _retire(repo, record):
     path = record["worktree"]
     ref = record["branch"]
-    _git(repo, "worktree", "remove", "--force", "--", path)
+    git(repo, "worktree", "remove", "--force", "--", path)
     if os.path.lexists(path) or any(
         row["worktree"] == path or row.get("branch") == ref for row in _records(repo)
     ):
         raise RuntimeError("worktree or checkout still present")
-    _git(repo, "update-ref", "--no-deref", "-d", ref, record["HEAD"])
-    if _git(repo, "for-each-ref", "--format=%(refname)", ref):
+    git(repo, "update-ref", "--no-deref", "-d", ref, record["HEAD"])
+    if git(repo, "for-each-ref", "--format=%(refname)", ref):
         raise RuntimeError("branch still present")
 
 
@@ -154,3 +154,16 @@ def sweep(repo, root, apply, check, busy):
             "action": action,
             "reason": reason,
         }
+
+
+def idle_checkout(repo, tree, row, busy):
+    record = next((r for r in _records(repo) if r["worktree"] == str(tree)), {})
+    return (
+        record.get("HEAD") == row["head"]
+        and record.get("branch") == "refs/heads/" + row["branch"]
+        and "locked" not in record
+        and "prunable" not in record
+        and not busy(tree)
+        and not _obstacle(tree)
+        and not _changed(repo, tree, record)
+    )
