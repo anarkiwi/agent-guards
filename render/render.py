@@ -24,6 +24,7 @@ PR_WAIT = "usr/local/bin/pr-wait"
 AGENT_WAIT = "usr/local/bin/agent-wait"
 AGENT_CI = "usr/local/bin/agent-ci"
 KNOWN_HOSTS = f"{GUARD_DIR}/fleet/known_hosts.py"
+BUILDER = f"{GUARD_DIR}/fleet/builder.py"
 GIT_HOOKS = f"{GUARD_DIR}/git-hooks"
 INSTALLED_GUARDS = Path("/") / GUARD_DIR
 # git hook name -> the module its shim runs.
@@ -149,6 +150,7 @@ def plan(root, policy_path):
     files.append((AGENT_WAIT, 0o755, AGENT_WAIT_SHIM))
     files.append((AGENT_CI, 0o755, (root / "tools" / "agent-ci").read_bytes()))
     files.append((KNOWN_HOSTS, 0o755, (root / "fleet" / "known_hosts.py").read_bytes()))
+    files.append((BUILDER, 0o755, (root / "fleet" / "builder.py").read_bytes()))
     for hook, module in GIT_HOOK_MODULES.items():
         files.append((f"{GIT_HOOKS}/{hook}", 0o755, hook_shim(module)))
     files.append((GIT_WRAPPER, 0o755, GIT_WRAPPER_SHIM))

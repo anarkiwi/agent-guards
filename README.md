@@ -50,6 +50,9 @@ which the guards deny. See [docs/tools.md](docs/tools.md).
 client container trusts, from GitHub's keys and an ansible inventory. See
 [docs/fleet.md](docs/fleet.md).
 
+`fleet/builder.py` passes a host's remote buildx builder (`finf-agent`) into a
+client container. See [docs/fleet.md](docs/fleet.md#remote-builder).
+
 ## Image
 
 `ghcr.io/anarkiwi/agent-guards:<VERSION>` carries the guards, `agent-wait`, `pr-wait`, and
@@ -66,6 +69,7 @@ opencode runs the guards through the plugin in `adapters/opencode/`. Merging a
     cd tools && pytest -n auto --dist=worksteal
     cd tools && AGENT_WAIT_SMOKE=1 pytest test_smoke_github.py
     cd fleet && pytest -n auto --dist=worksteal
+    docker build -t agent-guards:dev . && fleet/e2e_builder.sh agent-guards:dev
     cd render && pytest -n auto --dist=worksteal
     cd adapters/opencode && node --test guards.test.js
     docker build -t agent-guards:dev . && render/check-image.sh agent-guards:dev

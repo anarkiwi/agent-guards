@@ -143,7 +143,7 @@ def test_installed_layout_and_modes(tree):
     tools = {f"{render.GUARD_DIR}/{name}" for name in render.TOOLS}
     executables = guards | tools | {render.PR_WAIT, render.AGENT_WAIT, render.AGENT_CI}
     hooks = {f"{render.GIT_HOOKS}/{hook}" for hook in render.GIT_HOOK_MODULES}
-    executables |= {render.KNOWN_HOSTS, render.GIT_WRAPPER} | hooks
+    executables |= {render.KNOWN_HOSTS, render.BUILDER, render.GIT_WRAPPER} | hooks
     share.add(f"{render.GUARD_DIR}/policy.json")
     for module in [*render.GIT_HOOK_MODULES.values(), "git_wrapper.py"]:
         assert f"{render.GUARD_DIR}/{module}" in guards
@@ -253,9 +253,8 @@ def test_helper_modules_install_and_tests_do_not(tmp_path):
         "watch_core.py",
         "worktree_prune.py",
     ]
-    assert (out / render.KNOWN_HOSTS).read_bytes() == (
-        ROOT / "fleet" / "known_hosts.py"
-    ).read_bytes()
+    for name, installed_at in (("known_hosts", render.KNOWN_HOSTS), ("builder", render.BUILDER)):
+        assert (out / installed_at).read_bytes() == (ROOT / "fleet" / f"{name}.py").read_bytes()
 
 
 def test_clean_removes_stale_files(tmp_path):
