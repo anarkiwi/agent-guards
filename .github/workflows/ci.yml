@@ -151,3 +151,29 @@ jobs:
       - run: docker build -t agent-guards:ci .
       - run: render/check-image.sh agent-guards:ci
       - run: fleet/e2e_builder.sh agent-guards:ci
+
+  release:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: write
+      packages: write
+
+  ci:
+    if: always()
+    needs:
+      - guards
+      - tools
+      - fleet
+      - comments
+      - render
+      - opencode
+      - hadolint
+      - image
+      - release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
