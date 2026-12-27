@@ -17,4 +17,6 @@ init-hook = "import sys; sys.path.append('../guards')"
 
 [tool.pysayme]
 roots = ["."]
+strict-roots = true
+strict-reasons = true
 dists = ["pyyaml"]

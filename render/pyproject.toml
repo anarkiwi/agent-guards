@@ -9,6 +9,8 @@ disable = ["missing-function-docstring", "missing-module-docstring"]
 
 [tool.pysayme]
 roots = ["."]
+strict-roots = true
+strict-reasons = true
 dists = ["jinja2"]
 
 [tool.pylint.main]
