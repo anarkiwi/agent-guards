@@ -65,7 +65,7 @@ docker run --rm -e "BUILDX_CONFIG=${D}/home/.docker/buildx" -v "${D}:${D}" docke
 step 4 "run options from a host that overrides the server's address"
 mapfile -d '' ARGS < <(docker run --rm -i --add-host "${NAME}:${ADDRESS}" \
     -e "HOME=${D}/home" -v "${D}:${D}" "${PYTHON}" bash -c '
-        chmod -R a+rX "$1/home" && python3 - args' _ "${D}" <"${ROOT}/fleet/builder.py")
+        chmod -R a+rX "$1/home" && python3 -I - args' _ "${D}" <"${ROOT}/fleet/builder.py")
 printf '      %s\n' "${ARGS[@]//AGENT_BUILDER_INSTANCE=*/AGENT_BUILDER_INSTANCE=...}" >&2
 [[ " ${ARGS[*]} " == *" --add-host ${NAME}:${ADDRESS} "* ]]
 

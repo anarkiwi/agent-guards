@@ -148,7 +148,7 @@ def test_named_builder_and_usage(tmp_path, capsys):
 def test_runs_from_standard_input(tmp_path):
     """Launchers pipe the script out of an image into the host's python3."""
     done = subprocess.run(
-        [sys.executable, "-", "args"],
+        [sys.executable, "-I", "-", "args"],
         input=SCRIPT.read_bytes(),
         env={"HOME": str(tmp_path)},
         capture_output=True,
