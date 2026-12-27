@@ -47,3 +47,30 @@ replace a trusted key, and a host outside the list fails at once with
 add it to the inventory; the next run's refresh picks it up.
 
 Test with `cd fleet && pytest -n auto --dist=worksteal`.
+
+# Remote builder
+
+A client's `run.sh` hands its session the host account's remote buildx builder
+with `/usr/local/lib/agent-guards/fleet/builder.py`, read from the image it has
+just built and run by the host's `python3`:
+
+    BUILDER_ARGS=()
+    mapfile -d '' BUILDER_ARGS < <(
+        docker run --rm --network none --entrypoint cat "${IMAGE}" \
+            /usr/local/lib/agent-guards/fleet/builder.py 2>/dev/null |
+            python3 - args ${AGENT_BUILDER+"${AGENT_BUILDER}"})
+
+The builder is `finf-agent` unless `AGENT_BUILDER` names another; an empty value
+passes none. Nothing is printed where the account has no such builder. Otherwise
+the `docker run` options are:
+
+- the definition (`~/.docker/buildx/instances/<name>`) in the environment;
+- the directory of each TLS file it names, read-only at the same path;
+- the group of each client key, as a supplementary group;
+- each endpoint's name at the address the host resolves it to (loopback
+  addresses excepted), so an `/etc/hosts` override applies in the session.
+
+The entrypoint writes the definition into the container's own buildx state,
+with `builder.py seed`. The session uses the builder by name
+(`docker buildx build --builder finf-agent`, or `BUILDX_BUILDER`); its default
+builder is unchanged. The image needs the docker buildx plugin.
