@@ -58,7 +58,7 @@ ADDRESS="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{
 
 step 3 "builder definition of a host account"
 docker run --rm -e "BUILDX_CONFIG=${D}/home/.docker/buildx" -v "${D}:${D}" docker:29-cli \
-    docker buildx create --name finf-agent --driver remote \
+    docker buildx create --name finf-build --driver remote \
     --driver-opt "cacert=${D}/client/ca.pem" --driver-opt "cert=${D}/client/cert.pem" \
     --driver-opt "key=${D}/client/key.pem" "tcp://${NAME}:5003" >/dev/null
 
@@ -89,7 +89,7 @@ step 6 "build from the session"
 session() {
     docker run --rm --network "${ID}" --entrypoint bash -v "${D}/context:/context:ro" \
         "$@" "${SESSION}" -c "${BUILDER_PY} seed &&
-        docker buildx build --builder finf-agent --progress plain \
+        docker buildx build --builder finf-build --progress plain \
             --output type=local,dest=/tmp/out /context && cat /tmp/out/marker"
 }
 [[ "$(session "${ARGS[@]}")" == built ]]

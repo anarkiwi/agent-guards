@@ -33,7 +33,7 @@ def environment(monkeypatch, tmp_path):
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
 
 
-def define(tmp_path, endpoints, name="finf-agent"):
+def define(tmp_path, endpoints, name="finf-build"):
     certs = tmp_path / "certs"
     certs.mkdir(exist_ok=True)
     opts = {opt: str(certs / f"{opt}.pem") for opt in builder.TLS_OPTS}
@@ -52,9 +52,9 @@ def options(args, flag):
 
 def test_args_carry_definition_certificates_group_and_addresses(tmp_path):
     certs = define(tmp_path, ["amd.test", "arm.test", "v6.test", "arm.test"])
-    args = builder.run_args("finf-agent")
+    args = builder.run_args("finf-build")
     env = dict(value.split("=", 1) for value in options(args, "-e"))
-    assert env[builder.NAME_VAR] == "finf-agent"
+    assert env[builder.NAME_VAR] == "finf-build"
     assert json.loads(env[builder.INSTANCE_VAR])["Driver"] == "remote"
     assert options(args, "-v") == [f"{certs}:{certs}:ro"]
     assert options(args, "--group-add") == [str(os.stat(certs / "key.pem").st_gid)]
@@ -68,7 +68,7 @@ def test_args_carry_definition_certificates_group_and_addresses(tmp_path):
 @pytest.mark.parametrize("endpoint", ["local.test", "gone.test", "192.0.2.7"])
 def test_endpoints_left_to_the_container_get_no_host_entry(tmp_path, endpoint):
     define(tmp_path, [endpoint])
-    args = builder.run_args("finf-agent")
+    args = builder.run_args("finf-build")
     assert args and not options(args, "--add-host")
 
 
@@ -79,23 +79,23 @@ def test_endpoint_without_a_host_name(tmp_path):
 
 
 def test_absent_builder_is_silent(capsys):
-    assert not builder.run_args("finf-agent")
+    assert not builder.run_args("finf-build")
     assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize("content", ["not json", "{}", '{"Nodes": [1]}', '{"Nodes": 3}'])
 def test_unusable_definition_is_reported(capsys, content):
-    path = builder.instance_path("finf-agent")
+    path = builder.instance_path("finf-build")
     path.parent.mkdir(parents=True)
     path.write_text(content, encoding="utf-8")
-    assert not builder.run_args("finf-agent")
+    assert not builder.run_args("finf-build")
     assert "not passed in" in capsys.readouterr().err
 
 
 def test_missing_certificate_is_reported(tmp_path, capsys):
     certs = define(tmp_path, ["arm.test"])
     (certs / "key.pem").unlink()
-    assert not builder.run_args("finf-agent")
+    assert not builder.run_args("finf-build")
     assert "key.pem is missing" in capsys.readouterr().err
 
 
@@ -113,10 +113,10 @@ def test_seed_writes_what_args_passed_in(monkeypatch, tmp_path, capsys):
     args = capsys.readouterr().out.split("\0")[:-1]
     for value in options(args, "-e"):
         monkeypatch.setenv(*value.split("=", 1))
-    host = builder.instance_path("finf-agent").read_text(encoding="utf-8")
+    host = builder.instance_path("finf-build").read_text(encoding="utf-8")
     monkeypatch.setenv("HOME", str(tmp_path / "container"))
     assert builder.main(["seed"]) == 0
-    seeded = builder.instance_path("finf-agent")
+    seeded = builder.instance_path("finf-build")
     assert seeded.is_relative_to(tmp_path / "container")
     assert json.loads(seeded.read_text(encoding="utf-8")) == json.loads(host)
     assert seeded.stat().st_mode & 0o777 == 0o600
@@ -130,7 +130,7 @@ def test_seed_without_a_builder_writes_nothing(tmp_path):
 def test_seed_reports_an_unwritable_config(monkeypatch, tmp_path, capsys):
     (tmp_path / "file").write_text("", encoding="utf-8")
     monkeypatch.setenv("BUILDX_CONFIG", str(tmp_path / "file"))
-    monkeypatch.setenv(builder.NAME_VAR, "finf-agent")
+    monkeypatch.setenv(builder.NAME_VAR, "finf-build")
     monkeypatch.setenv(builder.INSTANCE_VAR, "{}")
     assert builder.main(["seed"]) == 0
     assert "not set up" in capsys.readouterr().err

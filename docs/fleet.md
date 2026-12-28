@@ -61,7 +61,7 @@ it is started from is imported:
             /usr/local/lib/agent-guards/fleet/builder.py 2>/dev/null |
             python3 -I - args ${AGENT_BUILDER+"${AGENT_BUILDER}"})
 
-The builder is `finf-agent` unless `AGENT_BUILDER` names another; an empty value
+The builder is `finf-build` unless `AGENT_BUILDER` names another; an empty value
 passes none. Nothing is printed where the account has no such builder. Otherwise
 the `docker run` options are:
 
@@ -73,5 +73,5 @@ the `docker run` options are:
 
 The entrypoint writes the definition into the container's own buildx state,
 with `builder.py seed`. The session uses the builder by name
-(`docker buildx build --builder finf-agent`, or `BUILDX_BUILDER`); its default
+(`docker buildx build --builder finf-build`, or `BUILDX_BUILDER`); its default
 builder is unchanged. The image needs the docker buildx plugin.

@@ -50,7 +50,7 @@ which the guards deny. See [docs/tools.md](docs/tools.md).
 client container trusts, from GitHub's keys and an ansible inventory. See
 [docs/fleet.md](docs/fleet.md).
 
-`fleet/builder.py` passes a host's remote buildx builder (`finf-agent`) into a
+`fleet/builder.py` passes a host's remote buildx builder (`finf-build`) into a
 client container. See [docs/fleet.md](docs/fleet.md#remote-builder).
 
 ## Image

@@ -12,7 +12,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-DEFAULT_NAME = "finf-agent"
+DEFAULT_NAME = "finf-build"
 NAME_VAR = "AGENT_BUILDER_NAME"
 INSTANCE_VAR = "AGENT_BUILDER_INSTANCE"
 TLS_OPTS = ("cacert", "cert", "key")
