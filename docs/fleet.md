@@ -74,4 +74,6 @@ the `docker run` options are:
 The entrypoint writes the definition into the container's own buildx state,
 with `builder.py seed`. The session uses the builder by name
 (`docker buildx build --builder finf-build`, or `BUILDX_BUILDER`); its default
-builder is unchanged. The image needs the docker buildx plugin.
+builder is unchanged, and [`build_guard.py`](guards.md#build_guardpy) denies an
+image build that does not select the builder. The image needs the docker buildx
+plugin.

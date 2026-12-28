@@ -90,6 +90,10 @@ COMMIT_VALUE_LONG = frozenset(
         "--pathspec-from-file",
     }
 )
+# docker options consuming the following token, before the subcommand.
+DOCKER_VALUE_OPTS = frozenset(
+    "-H --host -c --context --config -l --log-level --tlscacert --tlscert --tlskey".split()
+)
 PROJECT_ENV = ("CLAUDE_PROJECT_DIR", "AGENT_PROJECT_DIR")
 PATCH_BEGIN, PATCH_END = "*** Begin Patch", "*** End Patch"
 PATCH_HEADERS = {
@@ -281,6 +285,33 @@ def skip_git_options(segment, cwd):
     return repo, i
 
 
+def running(segment, name):
+    """Return the Unwrapped command of a segment that runs the program name, else None."""
+    run = unwrap(segment)
+    return run if run.argv and os.path.basename(run.argv[0]) == name else None
+
+
+def leading_options(argv, value_opts, start=1):
+    """Return ({option: value}, index of the first other word) for the options from
+    argv[start]; one in value_opts takes the next word unless it holds `=`."""
+    found, i = {}, start
+    while i < len(argv) and argv[i].startswith("-") and argv[i] != "-":
+        name, eq, value = argv[i].partition("=")
+        takes = name in value_opts and not eq
+        found[name] = argv[i + 1] if takes and i + 1 < len(argv) else value
+        i += 2 if takes else 1
+    return found, i
+
+
+def docker_call(segment):
+    """Return (Unwrapped, the words after docker's global options) for a segment running
+    docker, else None."""
+    run = running(segment, "docker")
+    if run is None:
+        return None
+    return run, run.argv[leading_options(run.argv, DOCKER_VALUE_OPTS)[1] :]
+
+
 def shell_script(args):
     """Return the script string of `bash -c SCRIPT` given bash's arguments, else None.
     `-o NAME`/`+o NAME`, alone or ending a cluster such as `-euo pipefail`, take a value."""
@@ -301,8 +332,8 @@ def shell_script(args):
 def git_invocation(segment, cwd):
     """Return (repo dir, subcommand argv, redirected) for a segment running git, else None.
     redirected when --git-dir, --work-tree or a GIT_DIR-style assignment points git elsewhere."""
-    run = unwrap(segment)
-    if not run.argv or os.path.basename(run.argv[0]) != "git":
+    run = running(segment, "git")
+    if run is None:
         return None
     for path in run.chdir:
         cwd = follow(cwd, path)
