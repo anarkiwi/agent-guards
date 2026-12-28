@@ -34,6 +34,19 @@ Adding a guard is one edit here; every client picks it up from the next image.
 `render.py` refuses a policy that names a guard missing from `guards/`, a
 class outside `shell`/`write`, or a client that does not map both classes.
 
+## Required builder
+
+[`build_guard.py`](guards.md#build_guardpy) reads two variables from the
+session's environment:
+
+| Variable | Set by | Value |
+| --- | --- | --- |
+| `AGENT_BUILDER_NAME` | `fleet/builder.py`, with the builder's definition (see [Remote builder](fleet.md#remote-builder)) | the buildx builder every image build must select; unset or empty, the guard does nothing |
+| `AGENT_BUILD_REGISTRY` | the launcher or host, where a site wants it | optional `host[:port]`, such as `registry.example:5000`: every build must push its result under it |
+
+A launcher that also sets `BUILDX_BUILDER` to the same name selects the builder
+for every build in the session; without it each build command names the builder.
+
 ## Waiter registry
 
 The `waiters` and `waiting` sections of `policy.json` are the one statement of

@@ -9,20 +9,6 @@ import sys
 import commits
 
 SCRATCH = "/scratch"
-GLOBAL_VALUE_OPTS = frozenset(
-    {
-        "-H",
-        "--host",
-        "-c",
-        "--context",
-        "--config",
-        "-l",
-        "--log-level",
-        "--tlscacert",
-        "--tlscert",
-        "--tlskey",
-    }
-)
 BOOL_LONG = frozenset(
     {
         "--detach",
@@ -49,18 +35,11 @@ HOST_PREFIXES = ("/", "~", "./", "../")
 
 def run_args(segment):
     """Return the arguments after `docker [container] run|create`, else None."""
-    segment = commits.unwrap(segment).argv
-    if not segment or os.path.basename(segment[0]) != "docker":
+    call = commits.docker_call(segment)
+    if call is None:
         return None
-    i = 1
-    while i < len(segment) and segment[i].startswith("-"):
-        name, eq, _ = segment[i].partition("=")
-        i += 2 if name in GLOBAL_VALUE_OPTS and not eq else 1
-    if segment[i : i + 1] == ["container"]:
-        i += 1
-    if i >= len(segment) or segment[i] not in SUBCOMMANDS:
-        return None
-    return segment[i + 1 :]
+    words = call[1][1:] if call[1][:1] == ["container"] else call[1]
+    return words[1:] if words[:1] and words[0] in SUBCOMMANDS else None
 
 
 def container_args(args):

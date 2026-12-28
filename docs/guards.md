@@ -580,6 +580,72 @@ The deny lists each missing source and says to create it first inside a
 gitignored directory of the repo being worked in, never as a new directory
 elsewhere under `/scratch`, or to use `--mount type=bind,...`.
 
+## build_guard.py
+
+Enforces that a session handed a buildx builder builds its images on it, not
+on the Docker daemon of the host it runs on. The guard is active only while
+`AGENT_BUILDER_NAME` is set and not empty: that is the name
+[`fleet/builder.py`](fleet.md#remote-builder) passes in with the builder's
+definition, and it is the required builder. The session's default builder
+stays its host's daemon, so a build that selects nothing runs there.
+
+It walks the `Bash` command as `docker_mount_guard.py` does and judges
+`docker build`, `docker image build`, `docker builder build`,
+`docker buildx build` (`b`), `docker buildx bake` (`f`), `docker compose build`,
+`docker compose up --build` and `create --build`, and the same under
+`docker-compose`, past docker's global options and the options of `buildx` and
+`compose` before their subcommand.
+
+A build runs on the builder buildx resolves for it: the last `--builder`,
+else `BUILDX_BUILDER`, else the current builder. Every one of those commands
+resolves it that way; `docker compose up` and `create` take no `--builder`. So
+a build must carry `--builder <required>`, or have `BUILDX_BUILDER=<required>`
+as a prefix on the command or in the session's environment, a prefix winning
+over the environment and `--builder` over both. The guard denies:
+
+- a build that selects no builder, giving the command with the
+  `BUILDX_BUILDER=<required>` prefix;
+- a build that selects another builder;
+- `DOCKER_BUILDKIT=0`, as a prefix or in the session's environment, on any of
+  them but `docker buildx`, which ignores it: it builds with the daemon's
+  legacy builder;
+- a change to the required builder: `docker buildx use`;
+  `docker buildx create` with `--use` or with `--name` of the required
+  builder; `docker buildx rm` or `stop` naming the required builder by
+  argument, by `--builder`, or by naming none (`docker builder` is the same
+  command).
+
+`--help`, `docker buildx bake --print` and `docker compose build --print`
+reach no builder and pass. `$AGENT_BUILDER_NAME` and `${AGENT_BUILDER_NAME}`
+are read as the name; any other unexpanded value is another builder. Docker's
+`--context`, `-H`, `DOCKER_CONTEXT` and `DOCKER_HOST` are not judged: a builder
+selected by name is the same builder under any of them.
+
+Where a result goes is a site's choice. Only with `AGENT_BUILD_REGISTRY` set
+(a `host[:port]`), the guard also denies:
+
+- a result that is an image and is not pushed: `--load`; an `--output`/`-o` of
+  `type=docker`, `type=oci`, or `type=image` without `push=true`; no `--push`
+  and no output at all, which includes `docker compose up --build`. `--push`,
+  `type=registry` (with any attribute, such as
+  `--output type=registry,registry.insecure=true`, the form a multi-platform
+  push to a plain-HTTP registry takes) and `type=image,push=true` are pushed;
+  `type=local`, `type=tar`, `type=cacheonly` and a bare `-o <dir>` make no
+  image and pass, as do `--check`, `--print` and a `--call` other than `build`.
+  For bake, `--set <target>.output=...` counts as an output; outputs written
+  in a bake or compose file are not read, so those commands need `--push`;
+- a reference outside the registry: each `-t`/`--tag`, each `name=` of a
+  pushing output and each bake `--set <target>.tags=...` must start with
+  `<registry>/`. `$AGENT_BUILD_REGISTRY` is read as the registry; a value
+  holding any other unexpanded `$` or a backtick is not judged.
+
+Not seen: a build inside `bash -c`, `ssh <host> '...'` (another machine's
+daemon and builders) or a script, an `export` of these variables on an earlier
+line (the build after it is denied as selecting nothing), an environment
+`sudo` resets, `docker compose run --build`, the build `docker compose up`
+does for a missing image, and tags written in a bake or compose file. The deny
+lists each reason and the forms to use.
+
 ## wait_guard.py
 
 Enforces that a session never hand-rolls a wait or a check of external state:
@@ -736,7 +802,10 @@ Shared parsing rather than a guard of its own: every guard imports it.
   - run inside `bash -c`, `sh -c`, `eval`, `xargs` or a script, which are not
     parsed at all.
 - `deny_found(found, explain)` prints the deny for a non-empty finding list and is
-  the `main()` of `wait_guard.py` and `docker_mount_guard.py`;
+  the `main()` of `wait_guard.py`, `docker_mount_guard.py` and `build_guard.py`;
+  `running(segment, name)` is the unwrapped command when it runs `name`;
+  `docker_call(segment)` finds docker past wrappers and its global options
+  (`leading_options()` is the walk), for both docker guards;
   `judge(contents, wanted, collect, explain)` is the shape of every commit
   check, shared by the guards and `pre_commit.py`; `deny_commits(wanted,
   verdict)` is the whole body of a commit guard; `toplevel()`,
@@ -764,7 +833,8 @@ its module name: that directory is the script directory, so it is on
     cd guards
     pytest -n auto --dist=worksteal --cov=min_comments --cov=format_check --cov=commits \
         --cov=durable_comments --cov=worktree_guard --cov=worktree_prune \
-        --cov=docker_mount_guard --cov=wait_guard --cov=pre_commit \
+        --cov=docker_mount_guard --cov=build_guard \
+        --cov=wait_guard --cov=pre_commit \
         --cov=pre_merge_commit --cov=ref_transaction --cov=git_wrapper \
         --cov=hook_bypass_guard --cov=waiters --cov=ci_versions \
         --cov=pytest_policy --cov=tool_policy --cov=tool_inputs --cov=tool_version_guard --cov-fail-under=85

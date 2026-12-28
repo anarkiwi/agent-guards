@@ -25,6 +25,7 @@ stdin and prints a `deny` decision or nothing.
 | `durable_comments.py` | `git commit` whose comments carry a measurement, a percentage, a date, or the story of an earlier version, early, where predictable |
 | `worktree_guard.py` | a git worktree outside the repo it belongs to |
 | `docker_mount_guard.py` | `docker run -v` with a missing source under `/scratch` |
+| `build_guard.py` | in a session handed a buildx builder (`AGENT_BUILDER_NAME`): an image build (`docker build`, `buildx build`, `buildx bake`, `compose build`, `compose up --build`) that does not select it by `--builder` or `BUILDX_BUILDER`, `DOCKER_BUILDKIT=0`, and `docker buildx` commands that switch, redefine or remove it; with `AGENT_BUILD_REGISTRY` set, a result not pushed under that registry |
 | `wait_guard.py` | hand-rolled waits and checks the waiter registry replaces (`gh pr merge`, `gh run watch`, `gh ... --watch`, `watch`, probes polled in a loop or after a `sleep`), a PID found by `pgrep -f`/`pidof`/`ps \| grep` for a PID wait, a wait on a waiter, a state-changing command piped into `tail`/`grep` without `pipefail`, `agent-wait` outside the background in Claude, sleeping loops with no `timeout`, `inotifywait` on NFS |
 | `worktree_prune.py` | nothing: on SessionStart, removes branches and worktrees already merged upstream |
 
