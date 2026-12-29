@@ -266,3 +266,17 @@ the checkout, file for file and mode for mode.
     cd render && pytest -n auto --dist=worksteal --cov=render --cov-fail-under=85
     cd adapters/opencode && node --test guards.test.js
     docker build -t agent-guards:dev . && render/check-image.sh agent-guards:dev
+
+## Client base images
+
+`Dockerfile.base` supplies Ubuntu tools, Rust, act, device utilities and
+`/opt/agent-venv`. Clients activate their writable session environment and
+append the image packages through a .pth file. The base includes neither the
+guards nor an account. The client pins its guards independently.
+
+Changes to the base recipe or its workflow build and test both architectures
+on native runners. A push to main publishes a platform index for each Ubuntu
+release. Select its digest from the Client bases workflow summary or inspect it
+with `docker buildx imagetools inspect ghcr.io/anarkiwi/agent-guards:base-24.04-<commit>`.
+Use the index digest for `AGENT_BASE=ghcr.io/anarkiwi/agent-guards@sha256:<digest>`
+on compatible hosts. Leave the override unset for a custom CUDA base.

@@ -1,0 +1,68 @@
+name: Client bases
+on:
+  pull_request:
+    paths: [Dockerfile.base, .github/workflows/base.yml]
+  push:
+    branches: [main]
+    paths: [Dockerfile.base, .github/workflows/base.yml]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/anarkiwi/agent-guards
+
+jobs:
+  build:
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['24.04', '26.04']
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and smoke-test the native image
+        env:
+          TAG: base-${{ matrix.ubuntu }}-${{ github.sha }}-${{ matrix.arch }}
+        run: |
+          docker build -f Dockerfile.base --build-arg BASE_IMAGE=ubuntu:${{ matrix.ubuntu }} -t "$IMAGE:$TAG" .
+          docker run --rm --network none "$IMAGE:$TAG" bash -ec '
+            act --version
+            gh --version
+            docker buildx version
+            cargo clippy --version
+            /opt/agent-venv/bin/python -c "import sklearn, scipy, pylint, pysayme"
+            test -x /opt/agent-tools/pip'
+      - if: github.event_name == 'push'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: github.event_name == 'push'
+        run: docker push "$IMAGE:base-${{ matrix.ubuntu }}-$GITHUB_SHA-${{ matrix.arch }}"
+
+  publish:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    strategy:
+      matrix:
+        ubuntu: ['24.04', '26.04']
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the platform index
+        run: |
+          ref="$IMAGE:base-${{ matrix.ubuntu }}-$GITHUB_SHA"
+          docker buildx imagetools create -t "$ref" "$ref-amd64" "$ref-arm64"
+          docker buildx imagetools inspect "$ref" >> "$GITHUB_STEP_SUMMARY"
