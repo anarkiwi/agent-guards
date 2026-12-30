@@ -921,3 +921,24 @@ The checks are static. They do not resolve arbitrary generated code,
 transitive installations absent from scanned locks, or commands issued
 outside guarded tools. Git remotes identify projects by configuration.
 The hooks do not authenticate repository ownership or isolate processes.
+
+## Precision checks
+
+The Git hooks compare Python blobs with Gateburner 0.10.0. Install the
+package on the hook interpreter's search path when building clients. The
+system hooks use the copy alongside the guards, independent of the session
+virtual environment. Install it in the development environment to run tests.
+
+Each file can retain existing findings up to their count in its parent.
+Merges take the maximum count per fingerprint across parents. Git paths,
+enclosing scopes and expressions matter. Formatting and line shifts do not.
+Moving a file to a new path checks it as new code. The pre-push check uses
+the outgoing branch baseline. Large reference transactions use the same
+net-change limit as the other commit checks.
+
+Set dtypes at allocation and transfer, including temporary buffers. Use
+single-precision numerical routines where appropriate. Comparisons and
+annotations can inspect a double dtype. Missing analysis or unparseable new
+source blocks the change. A broken parent provides no inherited allowance.
+The static Python check cannot establish runtime promotion or compiled
+kernel precision. No inline suppression is supported.

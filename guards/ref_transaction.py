@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 import commits
+import precision_check
 
 OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 # Per-commit checks up to this many new commits; past it, each tip's net change is checked.
@@ -74,10 +75,22 @@ def _entries(raw):
     return entries
 
 
-def _tree(commit):
+def _tree(commit, root=".", paths=()):
     """Return {path: (mode, blob)} for every file in commit's tree."""
     entries = {}
-    for record in git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
+    raw = git(
+        "-C",
+        root,
+        "--literal-pathspecs",
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        commit,
+        "--",
+        *paths,
+    )
+    for record in raw.split(b"\0"):
         if record:
             meta, _, path = record.partition(b"\t")
             mode, _, blob = meta.decode().split()
@@ -99,12 +112,12 @@ def changed(commit, bases):
     return {path: blob for path, (mode, blob) in entries.items() if mode in FILE_MODES}
 
 
-def read_blobs(blobs):
+def read_blobs(blobs, root="."):
     """Return {blob: bytes} for the given blob ids, read with one cat-file process."""
     blobs = list(dict.fromkeys(blobs))
     if not blobs:
         return {}
-    out = git("cat-file", "--batch", data="".join(f"{b}\n" for b in blobs).encode())
+    out = git("-C", root, "cat-file", "--batch", data="".join(f"{b}\n" for b in blobs).encode())
     contents, pos = {}, 0
     for blob in blobs:
         end = out.index(b"\n", pos)
@@ -113,6 +126,24 @@ def read_blobs(blobs):
         contents[blob] = out[end + 1 : end + 1 + size]
         pos = end + 2 + size
     return contents
+
+
+def precision_findings(root, contents, bases):
+    """Compare changed Python files to their prior blobs in one batch."""
+    paths = [path for path in contents if path.endswith(".py")]
+    if not paths:
+        return []
+    trees = [_tree(base, root, paths) for base in bases]
+    old = {
+        path: [tree[path][1] for tree in trees if path in tree and tree[path][0] in FILE_MODES]
+        for path in paths
+    }
+    blobs = read_blobs((oid for ids in old.values() for oid in ids), root)
+    errors = []
+    for path, ids in old.items():
+        previous = [blobs[oid] for oid in ids] or [b""]
+        errors.extend(precision_check.check(path, previous[0], contents[path], *previous[1:]))
+    return errors
 
 
 def units(new):
@@ -150,16 +181,17 @@ def subject(commit):
 
 def check_unit(unit, root, seen, checks):
     """Return the reason commit fails, else None. Checks the files whose content differs
-    from every one of bases, skipping (path, blob) pairs already in seen, which it extends."""
+    from every one of bases, rechecking Python blobs against each new baseline."""
     (commit, bases), (wanted, check) = unit, checks
     files = {
         path: blob
         for path, blob in changed(commit, bases).items()
-        if (path, blob) not in seen and wanted(path)
+        if path.endswith(".py") or ((path, blob) not in seen and wanted(path))
     }
     seen.update(files.items())
     data = read_blobs(files.values())
-    found = check(root, {path: data[blob] for path, blob in files.items()})
+    contents = {path: data[blob] for path, blob in files.items()}
+    found = check(root, contents) + precision_findings(root, contents, bases)
     return f"commit {commit[:12]} {subject(commit)}:\n" + "\n".join(found) if found else None
 
 

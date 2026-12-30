@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """git pre-commit hook running the commit guards' checks on the content being committed.
 Reads every staged file from the index git hands the hook (GIT_INDEX_FILE included),
-fails the commit on a formatting or durable-comment finding, then runs the repo's own
+fails the commit on a formatting, precision or durable-comment finding, then runs the repo's own
 pre-commit hook, which a system core.hooksPath would otherwise hide."""
 
 import os
@@ -11,6 +11,7 @@ import sys
 import commits
 import durable_comments
 import format_check
+import ref_transaction
 
 CHECKS = (format_check.verdict, durable_comments.verdict)
 HOOK = "pre-commit"
@@ -59,6 +60,10 @@ def findings(root, hook=HOOK):
     if not contents:
         return 0, []
     reasons = [found for check in CHECKS for found in [check(root, contents)] if found]
+    if any(path.endswith(".py") for path in contents):
+        if commits.git(root, "rev-parse", "--verify", "--quiet", "HEAD"):
+            parents.append("HEAD")
+        reasons.extend(ref_transaction.precision_findings(root, contents, parents))
     return len(contents), reasons
 
 

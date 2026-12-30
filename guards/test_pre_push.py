@@ -112,7 +112,7 @@ jobs:
         run: pylint .
 """,
     )
-    stage(workspace, "other.py", "invalid syntax")
+    stage(workspace, "other.py", "print(missing)\n")
     good = commit(workspace, "lib/example.py", '"""Module."""\n')
     bad = commit(workspace, "lib/example.py", '"""Module."""\nprint(missing)\n')
     stage(workspace, "lib/example.py", '"""Module."""\n')
@@ -122,7 +122,7 @@ jobs:
     assert "cargo" not in err
     assert pre_push.main(["origin"], update(good, base)) == 0
     git(workspace, "rm", "-f", "lib/example.py")
-    deleted = commit(workspace, "other.py", "still invalid syntax")
+    deleted = commit(workspace, "other.py", "print(other_missing)\n")
     assert pre_push.main(["origin"], update(deleted, bad)) == 0
 
 
