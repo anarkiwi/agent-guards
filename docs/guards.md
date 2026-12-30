@@ -834,7 +834,7 @@ its module name: that directory is the script directory, so it is on
     pytest -n auto --dist=worksteal --cov=min_comments --cov=format_check --cov=commits \
         --cov=durable_comments --cov=worktree_guard --cov=worktree_prune \
         --cov=docker_mount_guard --cov=build_guard \
-        --cov=wait_guard --cov=pre_commit \
+        --cov=wait_guard --cov=precision_check --cov=precision_audit --cov=pre_commit \
         --cov=pre_merge_commit --cov=ref_transaction --cov=git_wrapper \
         --cov=hook_bypass_guard --cov=waiters --cov=ci_versions \
         --cov=pytest_policy --cov=tool_policy --cov=tool_inputs --cov=tool_version_guard --cov-fail-under=85
@@ -924,7 +924,7 @@ The hooks do not authenticate repository ownership or isolate processes.
 
 ## Precision checks
 
-The Git hooks compare Python blobs with Gateburner 0.10.0. Install the
+The Git hooks compare Python blobs with Gateburner 0.11.0. Install the
 package on the hook interpreter's search path when building clients. The
 system hooks use the copy alongside the guards, independent of the session
 virtual environment. Install it in the development environment to run tests.
@@ -942,3 +942,32 @@ annotations can inspect a double dtype. Missing analysis or unparseable new
 source blocks the change. A broken parent provides no inherited allowance.
 The static Python check cannot establish runtime promotion or compiled
 kernel precision. No inline suppression is supported.
+
+To require a runtime audit, configure the root `pyproject.toml`.
+
+```toml
+[tool.gateburner]
+audit_paths = ["src/dsp", "src/receiver.py"]
+audit_tests = ["tests/test_precision.py::test_cpu"]
+audit_cuda_tests = ["tests/test_precision.py::test_cuda"]
+```
+
+Use literal repository-relative files or directories for `audit_paths`
+and pytest targets for `audit_tests`. Omit `audit_cuda_tests` for CPU-only
+projects. Select sources that the tests import and exercise. Listing a test
+as a target makes changes to it trigger the audit. Use `audit_paths`
+to select sources for instrumentation. Gateburner also runs configured
+CUDA targets when NVIDIA device nodes are present.
+
+A change to any listed path, test file or the root `pyproject.toml`
+triggers `python -I -m gateburner audit` once per outgoing tip. Moves and
+deletions count. The hook checks out that tip with a private Git index.
+Activate the project's environment with Gateburner 0.11.0 or later, pytest
+and the test dependencies on `PATH`. The hook clears `PYTHONPATH`,
+`PYTEST_ADDOPTS` and `PYTEST_PLUGINS`. Missing tools, a failing audit or
+removing the audit configuration block the push.
+
+Audit tests execute project code with the agent's permissions. Review
+untrusted changes before pushing. Runtime checks cover only executed
+operations. Run `python -I -m gateburner audit --cuda` on GPU workers to
+require evidence of CUDA execution.

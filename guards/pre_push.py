@@ -2,6 +2,7 @@
 """Check dependencies, Python files and Cargo workspaces on outgoing branches."""
 
 from collections import defaultdict
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import subprocess
@@ -14,6 +15,7 @@ import partial_scan
 import ci_versions
 import commits
 import merge_turn
+import precision_audit
 import precision_check
 import pypi_check
 import pypi_inputs
@@ -99,21 +101,30 @@ def check_turns(data, remote, destination):
                 )
 
 
+@dataclass
+class Plan:
+    """Checks for one tip shared by all branches that point to it."""
+
+    files: set[Path] = field(default_factory=set)
+    audit: bool = False
+
+
 def updates(data, remote, destination_url=None):
-    plans = defaultdict(set)
+    plans = defaultdict(Plan)
     branches = set()
     dependencies = set()
     sources = set()
     for branch, tip, old in branch_updates(data):
         branches.add(branch)
-        changes = plans[tip]
-        for path, before, after in changed_inputs(baseline(tip, old, remote), tip):
+        base = baseline(tip, old, remote)
+        plans[tip].audit |= precision_audit.required(base, tip)
+        for path, before, after in changed_inputs(base, tip):
             if any(path.match(pattern) for pattern in INPUTS):
-                changes.add(path)
+                plans[tip].files.add(path)
             elif after and before != after:
                 if path.suffix == ".py":
                     sources.add((path, before, after))
-                    changes.add(path)
+                    plans[tip].files.add(path)
                 else:
                     dependencies.add((path, before, after))
     sources.update(dependencies)
@@ -169,7 +180,7 @@ def lint_python(root, paths, env, tip):
         subprocess.run(["pylint", *files], cwd=root / directory, env=env, check=True)
 
 
-def validate(tip, changes, passed, remaining):
+def validate(tip, plan, passed, remaining):
     """Materialize the outgoing tree with a private index, leaving the checkout alone."""
     target = git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip()
     env = os.environ.copy()
@@ -193,12 +204,14 @@ def validate(tip, changes, passed, remaining):
             env={**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")},
             check=True,
         )
-        python = {path for path in changes if path.suffix == ".py"}
+        if plan.audit:
+            precision_audit.run(root, env, tip)
+        python = {path for path in plan.files if path.suffix == ".py"}
         if python:
             lint_python(root, python, env, tip)
             if remaining:
                 remaining = partial_scan.scan(root, python, env, passed, remaining)
-        for workspace in workspaces(root, changes - python, env):
+        for workspace in workspaces(root, plan.files - python, env):
             locked = ["--locked"] if (workspace / "Cargo.lock").is_file() else []
             for args in (
                 ["fmt", "--all", "--check"],
@@ -223,15 +236,15 @@ def main(argv=None, data=None):
         plans, branches = updates(data, argv[0], destination)
         if branches and not ci_budget.admit(destination, branches):
             return 1
-        for tip, changes in plans.items():
+        for tip, plan in plans.items():
             pytest_policy.advise(tip)
             common = os.fsdecode(
                 git("rev-parse", "--path-format=absolute", "--git-common-dir").rstrip()
             )
             tree = git("rev-parse", f"{tip}^{{tree}}").decode().strip()
             passed = check_results.verified(common, tree)
-            if changes:
-                remaining = validate(tip, changes, passed, remaining)
+            if plan.files or plan.audit:
+                remaining = validate(tip, plan, passed, remaining)
         check_turns(data, argv[0], destination)
     except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as exc:
         print(f"agent-guards pre-push failed: {exc}", file=sys.stderr)

@@ -16,6 +16,7 @@ stdin and prints a `deny` decision or nothing.
 | `min_comments.py` | Python docstring descriptions over 3 lines (PEP 257, sections excluded), or consecutive comment lines |
 | `tool_policy.py` | restricted tool installations and uses in shell commands and outgoing branches. See [approvals](docs/guards.md#restricted-tools) |
 | `precision_check.py` | new Python double-precision operations and untyped accelerator transfers at commit, ref update and push. See [precision](docs/guards.md#precision-checks) |
+| `precision_audit.py` | pushes failing the configured [runtime precision audit](docs/guards.md#precision-checks) on the outgoing tree |
 | `pre_push.py` | pushes requiring unavailable PyPI distributions or failing Rust workspace formatting or Clippy. Warns about CI pytest runs missing work stealing |
 | `pre_commit.py`, `pre_merge_commit.py` | git hooks: a commit or merge whose staged content fails the `format_check.py` or `durable_comments.py` checks; then run the repo's own hook |
 | `ref_transaction.py` | git reference-transaction hook (authoritative): any ref update moving a branch or `HEAD` onto new commits that fail those checks, `--no-verify`, cherry-pick, revert, am, rebase and plumbing included |
@@ -67,7 +68,7 @@ opencode runs the guards through the plugin in `adapters/opencode/`. Merging a
 
 ## Test
 
-    cd guards && pip install gateburner==0.10.0 && pytest -n auto --dist=worksteal
+    cd guards && pip install gateburner==0.11.0 && pytest -n auto --dist=worksteal
     cd tools && pytest -n auto --dist=worksteal
     cd tools && AGENT_WAIT_SMOKE=1 pytest test_smoke_github.py
     cd fleet && pytest -n auto --dist=worksteal
