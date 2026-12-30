@@ -14,6 +14,7 @@ import partial_scan
 import ci_versions
 import commits
 import merge_turn
+import precision_check
 import pypi_check
 import pypi_inputs
 import pytest_policy
@@ -118,6 +119,7 @@ def updates(data, remote, destination_url=None):
     sources.update(dependencies)
     blobs = read_blobs(oid for _, old, new in sources for oid in (old, new) if oid)
     tool_policy.verify(sources, destination_url or remote, blobs)
+    precision_check.verify(sources, blobs)
     if dependencies:
         pypi_check.verify(dependencies, blobs)
     return plans, branches
