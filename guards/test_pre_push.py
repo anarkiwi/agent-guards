@@ -76,7 +76,7 @@ def test_changes_and_multiple_refs(workspace):
     plan, branches = pre_push.updates(update(tip), "origin")
     assert (plan, branches) == pre_push.updates(update(tip) + update(tip, base), "origin")
     assert list(plan) == [tip]
-    assert {str(p) for p in plan[tip]} == {
+    assert {str(p) for p in plan[tip].files} == {
         ".cargo/config.toml",
         "lib/src/lib.rs",
         "rust-toolchain.toml",
