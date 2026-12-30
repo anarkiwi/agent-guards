@@ -42,6 +42,7 @@ must be passed to all sub-agents.
         * must pass clang-format LLVM
     * python
         * default to single precision for numerical work. Specify float32, complex64 or a suitable narrower dtype at allocation, computation and device transfer. Never compute in double and narrow the result to satisfy a check. Obtain explicit user approval for any precision exception. Gateburner checks new Python precision violations at commit, ref update and push.
+        * for projects with audit_paths in tool.gateburner, keep the test environment active for pushes. Run python -m gateburner audit on affected paths and exercise CUDA kernels on a GPU agent. Add probes for new numerical paths and check intermediate dtypes.
         * write code that is numpy-first and numba compatible wherever possible, only fall back to generic python where you have to. make sure you account for numpy's own threading resources (OMP_NUM_THREADS=MKL_NUM_THREADS=OPENBLAS_NUM_THREADS=2 or better) when running parallel processes
         * must pass black formatting and pylint (in particular no unused imports or vars) - test these things before commiting so you don't waste CI time failing trivial checks)
         * default to pytest-xdist with `-n auto --dist=worksteal` for full test runs. for a justified exception set `AGENT_GUARDS_WORKSTEAL_EXEMPT` in the CI step env to the reason. only run the tests you need to first, save full runs for when you are getting ready to push.
